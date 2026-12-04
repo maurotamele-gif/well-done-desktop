@@ -3,6 +3,8 @@ const path = require("path");
 const fs = require("fs");
 const SITES = require("./sites");
 
+// Datas e números no formato português (DD/MM/AAAA)
+app.commandLine.appendSwitch("lang", "pt-PT");
 app.setPath("userData", path.join(app.getPath("appData"), "WellDone"));
 if (!app.requestSingleInstanceLock()) app.quit();
 
