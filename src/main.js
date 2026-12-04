@@ -14,7 +14,6 @@ try {
 
 const origins = Object.values(SITES).map((s) => new URL(s.url).origin);
 const isOurs = (u) => { try { return origins.includes(new URL(u).origin); } catch { return false; } };
-const launcherUrl = () => "file://" + path.join(__dirname, "launcher.html").replace(/\\/g, "/").replace(/^([A-Za-z]):/, "/$1:") + "?s=" + encodeURIComponent(JSON.stringify(SITES));
 
 let win;
 function failPage(url, desc) {
@@ -22,7 +21,7 @@ function failPage(url, desc) {
   return "data:text/html;charset=utf-8," + encodeURIComponent(`<!doctype html><meta charset="utf-8"><title>Sem ligação</title>
 <body style="font-family:system-ui;background:#fff;color:#1b1915;text-align:center;padding:14vh 24px">
 <h2>Sem ligação à internet</h2><p style="color:#6b665b">${String(desc || "").replace(/</g, "")}</p>
-<p><a class="b" href="${url}">Tentar de novo</a> <a class="b" href="${g.url}${g.offlinePath}">Modo offline (Gestão)</a></p>
+<p><a class="b" href="${url}">Tentar de novo</a> <a class="b" href="${g.url}${g.offlinePath}">Acesso offline</a></p>
 <style>.b{display:inline-block;margin:6px;padding:10px 18px;border-radius:10px;background:#dc2626;color:#fff;text-decoration:none;font-weight:600}</style>`);
 }
 
@@ -35,7 +34,7 @@ function create() {
   const go = (u) => win.loadURL(u);
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: "Sistemas", submenu: [
-      { label: "Início (escolher sistema)", accelerator: "CmdOrCtrl+H", click: () => go(launcherUrl()) },
+      { label: "Início (Portal)", accelerator: "CmdOrCtrl+H", click: () => go(SITES.portal.url) },
       { type: "separator" },
       { label: "Gestão", accelerator: "CmdOrCtrl+1", click: () => go(SITES.gestao.url) },
       { label: "Central de Publicações", accelerator: "CmdOrCtrl+2", click: () => go(SITES.central.url) },
@@ -63,7 +62,7 @@ function create() {
     if (!isMain || code === -3 || url.startsWith("data:") || url.startsWith("file:")) return;
     go(failPage(url, desc));
   });
-  go(launcherUrl());
+  go(SITES.portal.url);
 }
 
 app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
