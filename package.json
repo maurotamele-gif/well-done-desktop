@@ -6,9 +6,7 @@
   "author": "Well Done",
   "license": "UNLICENSED",
   "scripts": {
-    "start": "electron . --site=gestao",
-    "start:central": "electron . --site=central",
-    "start:portal": "electron . --site=portal",
+    "start": "electron .",
     "dist": "electron-builder --win portable"
   },
   "devDependencies": {
@@ -18,9 +16,28 @@
   "build": {
     "appId": "mz.welldone.desktop",
     "productName": "Well Done",
-    "files": ["src/**/*", "package.json"],
-    "directories": { "buildResources": "build", "output": "dist" },
-    "win": { "icon": "build/icon.ico", "target": [{ "target": "portable", "arch": ["x64"] }] },
-    "portable": { "artifactName": "${productName}-${version}.exe" }
+    "files": [
+      "src/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "WellDone.exe"
+    }
   }
 }
