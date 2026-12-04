@@ -1,0 +1,26 @@
+{
+  "name": "well-done-desktop",
+  "version": "1.0.0",
+  "description": "Aplicações Well Done para Windows (Gestão, Central e Portal)",
+  "main": "src/main.js",
+  "author": "Well Done",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron . --site=gestao",
+    "start:central": "electron . --site=central",
+    "start:portal": "electron . --site=portal",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "mz.welldone.desktop",
+    "productName": "Well Done",
+    "files": ["src/**/*", "package.json"],
+    "directories": { "buildResources": "build", "output": "dist" },
+    "win": { "icon": "build/icon.ico", "target": [{ "target": "portable", "arch": ["x64"] }] },
+    "portable": { "artifactName": "${productName}-${version}.exe" }
+  }
+}
