@@ -4,7 +4,9 @@ Aplicações Windows (.exe) da **Gestão**, da **Central de Publicações** e do
 
 ## Obter o .exe
 1. No GitHub, abra **Actions → Gerar .exe → Run workflow**.
-2. Ao fim de ~5 minutos, abra a execução e descarregue em **Artifacts → WellDone** o ficheiro `WellDone.exe` (portátil, sem instalação).
+2. Ao fim de ~5 minutos, abra a execução e descarregue em **Artifacts → WellDone** o dois ficheiros:
+   - **`WellDone-Setup.exe`** (recomendado): instala em 2 segundos, cria o atalho no Ambiente de trabalho e no Menu Iniciar e permite **afixar na barra de tarefas**.
+   - `WellDone-Portatil.exe`: corre sem instalar, mas o Windows não deixa afixá-lo de forma fiável.
 3. Para versões fixas, crie uma etiqueta `v1.0.0`; o `.exe` fica em **Releases**.
 
 Ao abrir, aparece o Portal, com os cartões da Central e da Gestão e o acesso offline. No menu **Sistemas** muda-se a qualquer momento (Ctrl+1/2/3).

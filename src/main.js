@@ -5,6 +5,8 @@ const SITES = require("./sites");
 
 // Datas e números no formato português (DD/MM/AAAA)
 app.commandLine.appendSwitch("lang", "pt-PT");
+// Identidade da aplicação no Windows: necessária para afixar na barra de tarefas com o ícone certo
+app.setAppUserModelId("mz.welldone.desktop");
 app.setPath("userData", path.join(app.getPath("appData"), "WellDone"));
 if (!app.requestSingleInstanceLock()) app.quit();
 
