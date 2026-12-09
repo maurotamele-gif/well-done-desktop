@@ -1,4 +1,9 @@
-WhatsStatusBot v1.9.9 — Well Done | Fixo (rotação) + Aleatório
+WhatsStatusBot v1.9.10 — Well Done | Fixo (um vídeo por dia) + Aleatório
+
+NOVO NA v1.9.10
+- Vídeos fixos: um para cada dia — Seg, Ter, Qua, Qui, Sex, Sáb (Conteúdos). Repete todas
+  as semanas; ao domingo não se publica. O vídeo de sábado da v1.9.9 passa para o campo «Sáb».
+
 
 NOVO NA v1.9.9
 - ACTUALIZAÇÕES AUTOMÁTICAS: o programa procura versões novas no GitHub (1 min depois de abrir

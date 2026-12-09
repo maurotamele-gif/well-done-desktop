@@ -1,6 +1,6 @@
 ; Instalador do WhatsStatusBot (Inno Setup 6). Gerado pelo GitHub Actions.
 ; Instala na pasta do utilizador (não precisa de administrador) e cria atalhos com o ícone Well Done.
-#define AppVersion "1.9.9"
+#define AppVersion "1.9.10"
 
 [Setup]
 AppId={{6C1E3B52-9A57-4C8E-9F0A-57A7E5D1B0D7}

@@ -1,37 +1,35 @@
-"""Rotação dos vídeos fixos.
+"""Vídeos fixos por dia da semana.
 
-- Até 6 vídeos (config "fixed_files"); publica um por dia, pela ordem, e recomeça.
-- Ao sábado publica "saturday_file" (se estiver escolhido); a rotação não avança nesse dia.
-- A rotação só avança quando o vídeo do dia é publicado: se um dia falhar
-  (sem corrente, por exemplo), no dia seguinte sai o vídeo que ficou por publicar.
-- Vários horários «Fixo» no mesmo dia publicam o mesmo vídeo.
+Seis vídeos (config "fixed_files"): Seg, Ter, Qua, Qui, Sex, Sáb — um para cada dia.
+Repete todas as semanas. Ao domingo não há vídeo fixo.
 
-Estado guardado em Logs/rotation_state.json: {"next": 3, "day": "2026-12-09", "day_index": 2}
+Compatibilidade:
+- v1.9.8/1.9.9 tinham «saturday_file» à parte: passa a ser o vídeo de sábado (6.º campo).
+- versões antigas com um só «fixed_file»: usado em todos os dias.
 """
-import json
-import threading
-from datetime import date as date_cls, timedelta
+from datetime import date as date_cls
 from pathlib import Path
 
-SATURDAY = 5
 MAX_VIDEOS = 6
-WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+DAY_SHORT = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+DAY_FULL = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+SUNDAY = 6
 
 
-def rotation_entries(cfg):
-    """[(posição 0-5, caminho)] dos vídeos escolhidos, pela ordem."""
-    files = list(cfg.get("fixed_files") or [])[:MAX_VIDEOS]
-    entries = [(i, str(p).strip()) for i, p in enumerate(files) if str(p or "").strip()]
-    if not entries and str(cfg.get("fixed_file") or "").strip():
-        entries = [(0, str(cfg["fixed_file"]).strip())]  # compatibilidade com versões anteriores
-    return entries
+def weekly_files(cfg):
+    """Lista de 6 caminhos (segunda a sábado); '' = dia sem vídeo."""
+    files = [str(p or "").strip() for p in list(cfg.get("fixed_files") or [])[:MAX_VIDEOS]]
+    files += [""] * (MAX_VIDEOS - len(files))
+    saturday = str(cfg.get("saturday_file") or "").strip()
+    if saturday:
+        files[5] = saturday
+    if not any(files) and str(cfg.get("fixed_file") or "").strip():
+        files = [str(cfg["fixed_file"]).strip()] * MAX_VIDEOS
+    return files
 
 
 def all_fixed_paths(cfg):
-    paths = [p for _i, p in rotation_entries(cfg)]
-    if str(cfg.get("saturday_file") or "").strip():
-        paths.append(str(cfg["saturday_file"]).strip())
-    return paths
+    return [p for p in weekly_files(cfg) if p]
 
 
 def _as_date(value):
@@ -39,71 +37,23 @@ def _as_date(value):
 
 
 class RotationState:
-    def __init__(self, base_dir):
-        self.path = Path(base_dir) / "Logs" / "rotation_state.json"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        self.next, self.day, self.day_index = 0, None, 0
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            self.next = int(data.get("next", 0))
-            self.day = data.get("day")
-            self.day_index = int(data.get("day_index", 0))
-        except Exception:
-            pass
+    """Mantém a mesma interface da versão anterior (pick / confirm)."""
 
-    def save(self):
-        with self._lock:
-            self.path.write_text(json.dumps({"next": self.next, "day": self.day, "day_index": self.day_index}, indent=4),
-                                 encoding="utf-8")
+    def __init__(self, base_dir=None):
+        pass
 
     def pick(self, cfg, day):
-        """Vídeo fixo do dia: (Path, rótulo, índice_na_rotação|None) ou (None, motivo, None)."""
-        day = _as_date(day)
-        saturday = str(cfg.get("saturday_file") or "").strip()
-        if day.weekday() == SATURDAY and saturday:
-            if Path(saturday).exists():
-                return Path(saturday), "Sábado", None
-            return None, "o vídeo de sábado não foi encontrado", None
-        entries = rotation_entries(cfg)
-        if not entries:
-            return None, "nenhum vídeo fixo escolhido (Conteúdos)", None
-        start = self.day_index if self.day == day.isoformat() else self.next
-        for k in range(len(entries)):
-            idx = (start + k) % len(entries)
-            pos, path = entries[idx]
-            if Path(path).exists():
-                return Path(path), f"Vídeo {pos + 1}", idx
-        return None, "nenhum dos vídeos fixos foi encontrado", None
+        """Vídeo fixo do dia: (Path, «Qua», índice) ou (None, motivo, None)."""
+        wd = _as_date(day).weekday()
+        if wd == SUNDAY:
+            return None, "ao domingo não há vídeo fixo", None
+        path = weekly_files(cfg)[wd]
+        if not path:
+            return None, f"não há vídeo escolhido para {DAY_FULL[wd]} (Conteúdos)", None
+        if not Path(path).exists():
+            return None, f"o vídeo de {DAY_FULL[wd]} não foi encontrado: {path}", None
+        return Path(path), DAY_SHORT[wd], wd
 
     def confirm(self, day, idx):
-        """Chamar depois de publicar o vídeo do dia (avança a rotação uma vez por dia)."""
-        if idx is None:
-            return
-        day = _as_date(day).isoformat()
-        if self.day != day:
-            self.day, self.day_index, self.next = day, idx, idx + 1
-            self.save()
-
-    def preview(self, cfg, start_day, days=7, publish_days=None):
-        """[(«Qua 09», rótulo)] dos próximos dias, supondo que todos publicam."""
-        start_day = _as_date(start_day)
-        entries = rotation_entries(cfg)
-        saturday = str(cfg.get("saturday_file") or "").strip()
-        nxt, out = self.next, []
-        for k in range(days):
-            d = start_day + timedelta(days=k)
-            tag = f"{WEEKDAYS[d.weekday()]} {d.day:02d}"
-            if publish_days is not None and d.weekday() not in publish_days:
-                out.append((tag, "Sem publicação")); continue
-            if d.weekday() == SATURDAY and saturday:
-                out.append((tag, "Sábado")); continue
-            if not entries:
-                out.append((tag, "—")); continue
-            if self.day == d.isoformat():
-                idx = self.day_index % len(entries)
-            else:
-                idx = nxt % len(entries)
-                nxt = idx + 1
-            out.append((tag, f"Vídeo {entries[idx][0] + 1}"))
-        return out
+        """Nada a guardar: o vídeo depende só do dia da semana."""
+        return None

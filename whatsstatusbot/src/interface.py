@@ -17,7 +17,7 @@ from src.config import load_config, save_config
 from src.detector import list_media
 from src.logger import LOG_FILE, register
 from src.paths import ASSETS_DIR, BASE_DIR
-from src.rotation import MAX_VIDEOS, RotationState, all_fixed_paths
+from src.rotation import DAY_FULL, DAY_SHORT, MAX_VIDEOS, RotationState, all_fixed_paths, weekly_files
 from src.scheduler import SchedulerState
 from src.theme import C, ICONS, TONES, font, icon_font
 from src.tray import TrayIcon
@@ -25,7 +25,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.9.9"
+APP_VERSION = "1.9.10"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -408,35 +408,24 @@ class App(ctk.CTk):
 
     # ---- Conteúdos ----
     def _build_conteudos(self, page):
-        self._page_header(page, "Conteúdos", "Vídeos fixos em rotação (um por dia) e pasta de aleatórios (cada um é publicado uma vez).", [
+        self._page_header(page, "Conteúdos", "Um vídeo fixo para cada dia (segunda a sábado) e pasta de aleatórios (cada um é publicado uma vez).", [
             dict(text="Guardar", command=self.save_ui, kind="primary", icon="save"),
         ])
         c1 = card(page); c1.pack(fill="x", padx=28)
-        card_header(c1, "Vídeos fixos — rotação",
-                    f"Até {MAX_VIDEOS} vídeos para os horários «Fixo». Sai um por dia, pela ordem, e depois recomeça. "
-                    "Se um dia não publicar, no dia seguinte sai o que ficou por publicar. Os ficheiros não são movidos.")
-        self.fixed_entries = []
+        card_header(c1, "Vídeos fixos — um por dia",
+                    "Nos horários «Fixo» publica o vídeo do dia: segunda a sábado, um vídeo para cada dia. "
+                    "Repete todas as semanas. Ao domingo não se publica. Os ficheiros não são movidos.")
+        self.fixed_entries, self.fixed_day_badges = [], []
         for i in range(MAX_VIDEOS):
-            r = ctk.CTkFrame(c1, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 6))
-            label(r, str(i + 1), 15, weight="bold", width=26).pack(side="left")
-            e = entry(r, placeholder_text="(vazio)"); e.pack(side="left", fill="x", expand=True, padx=(6, 0))
+            r = ctk.CTkFrame(c1, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 16 if i == MAX_VIDEOS - 1 else 6))
+            label(r, DAY_SHORT[i], 14, weight="bold", width=40, anchor="w").pack(side="left")
+            e = entry(r, placeholder_text=f"Vídeo de {DAY_FULL[i]}"); e.pack(side="left", fill="x", expand=True, padx=(6, 0))
             button(r, "Escolher", lambda i=i: self.choose_fixed(i), width=110).pack(side="left", padx=(8, 0))
             button(r, "Limpar", lambda e=e: (e.delete(0, "end"), self.save_ui()), kind="ghost", width=80).pack(side="left", padx=(4, 0))
-            self.fixed_entries.append(e)
-        r = ctk.CTkFrame(c1, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(8, 6))
-        label(r, "Sáb", 13, "ink_strong", weight="bold", width=26).pack(side="left")
-        self.saturday_entry = entry(r, placeholder_text="Vídeo específico de sábado (opcional)")
-        self.saturday_entry.pack(side="left", fill="x", expand=True, padx=(6, 0))
-        button(r, "Escolher", self.choose_saturday, width=110).pack(side="left", padx=(8, 0))
-        button(r, "Limpar", lambda: (self.saturday_entry.delete(0, "end"), self.save_ui()), kind="ghost", width=80).pack(side="left", padx=(4, 0))
-        label(c1, "Ao sábado publica este vídeo em vez da rotação (a rotação continua no dia seguinte de publicação).", 12, "muted").pack(anchor="w", padx=18 + 32)
-        self.week_box = ctk.CTkFrame(c1, fg_color="transparent")
-        self.week_box.pack(fill="x", padx=18, pady=(10, 16))
-        label(self.week_box, "Próximos dias:", 12.5, "muted", semi=True).pack(side="left", padx=(0, 6))
-        self.week_badges = []
-        for _ in range(7):
-            b = badge(self.week_box, "—", "muted"); b.pack(side="left", padx=3)
-            self.week_badges.append(b)
+            holder = ctk.CTkFrame(r, fg_color="transparent", width=96, height=26); holder.pack(side="left", padx=(6, 0))
+            holder.pack_propagate(False)
+            b = badge(holder, "", "muted"); b.pack(anchor="center", expand=True)
+            self.fixed_entries.append(e); self.fixed_day_badges.append(b)
 
         c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 0))
         card_header(c2, "Conteúdos aleatórios", "Nos horários «Aleatório» escolhe um ficheiro desta pasta e, depois de confirmado, move-o para Publicados.")
@@ -733,12 +722,9 @@ class App(ctk.CTk):
             self.log_message(msg)
 
     def load_ui(self):
-        files = list(self.cfg.get("fixed_files") or [])
-        if not any(str(f or "").strip() for f in files) and str(self.cfg.get("fixed_file") or "").strip():
-            files = [self.cfg["fixed_file"]]  # versões anteriores: um só ficheiro fixo
+        files = weekly_files(self.cfg)  # inclui a conversão das versões anteriores (vídeo de sábado à parte)
         for i, e in enumerate(self.fixed_entries):
-            if i < len(files) and str(files[i] or "").strip(): e.insert(0, str(files[i]))
-        if str(self.cfg.get("saturday_file") or "").strip(): self.saturday_entry.insert(0, self.cfg["saturday_file"])
+            if files[i]: e.insert(0, files[i])
         self.random_entry.insert(0, existing_or_default(self.cfg.get("random_folder"), "Conteudos/Aleatorios"))
         self.published_entry.insert(0, existing_or_default(self.cfg.get("published_folder"), "Publicados"))
         slots = self.cfg.get("slots", [])
@@ -803,7 +789,7 @@ class App(ctk.CTk):
             "publish_days": [i for i, v in enumerate(self.day_vars) if v.get()],
             "auto_update": bool(self.auto_update_var.get()),
             "fixed_files": [e.get().strip() for e in self.fixed_entries],
-            "saturday_file": self.saturday_entry.get().strip(),
+            "saturday_file": "",
             "fixed_file": next((e.get().strip() for e in self.fixed_entries if e.get().strip()), ""),
             "random_folder": relative_to_base(self.random_entry.get().strip()),
             "published_folder": relative_to_base(self.published_entry.get().strip()),
@@ -869,10 +855,7 @@ class App(ctk.CTk):
         else: dialogs.ask_folder(self, title, callback)
 
     def choose_fixed(self, index=0):
-        self._open_dialog("file", f"fixed:{index}", f"Seleccione o vídeo fixo {index + 1}")
-
-    def choose_saturday(self):
-        self._open_dialog("file", "saturday", "Seleccione o vídeo de sábado")
+        self._open_dialog("file", f"fixed:{index}", f"Seleccione o vídeo de {DAY_FULL[index]}")
 
     def choose_random_folder(self):
         self._open_dialog("folder", "random", "Seleccione a pasta dos conteúdos aleatórios")
@@ -884,7 +867,6 @@ class App(ctk.CTk):
             return
         if not path: return
         if field.startswith("fixed:"): target = self.fixed_entries[int(field.split(":")[1])]
-        elif field == "saturday": target = self.saturday_entry
         else: target = self.random_entry
         target.delete(0, "end"); target.insert(0, path); self.save_ui()
         self.lift(); self.focus_force()
@@ -912,14 +894,12 @@ class App(ctk.CTk):
 
     def refresh(self):
         now = datetime.now()
-        ui_fixed = [e.get().strip() for e in self.fixed_entries] + [self.saturday_entry.get().strip()]
+        ui_fixed = [e.get().strip() for e in self.fixed_entries]
         count = len(available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), ui_fixed))
-        try:
-            for b, (tag, what) in zip(self.week_badges, self.rotation.preview(self.sched_cfg, now.date(), publish_days=self.sched_cfg.get("publish_days", DEFAULT_PUBLISH_DAYS))):
-                short = "—" if what in ("—", "Sem publicação") else what.replace("Vídeo ", "V")
-                set_badge(b, f"{tag} · {short}", "ink" if what == "Sábado" else ("muted" if short == "—" else "info"))
-        except Exception:
-            pass
+        for i, b in enumerate(self.fixed_day_badges):
+            if i == now.weekday(): set_badge(b, "Hoje", "info")
+            elif not ui_fixed[i]: set_badge(b, "Sem vídeo", "warn")
+            else: b.configure(text="", fg_color="transparent")
         today_fixed = self.rotation.pick(self.sched_cfg, now.date())[1]
         set_badge(self.random_count, f"{count} disponíveis", "ok" if count else "warn")
 
@@ -950,7 +930,7 @@ class App(ctk.CTk):
             t, m, s = self.plan_rows[i]
             t.configure(text=slot.get("time", "--:--"), text_color=C["text"] if slot.get("enabled") else C["faint"])
             is_fixed = slot.get("mode") == "Fixo"
-            set_badge(m, f"Fixo · {today_fixed}" if is_fixed and not today_fixed.startswith(("nenhum", "o vídeo")) else slot.get("mode", "—"),
+            set_badge(m, f"Fixo · {today_fixed}" if is_fixed and today_fixed in DAY_SHORT else slot.get("mode", "—"),
                       "info" if is_fixed else "ink")
             text, tone = self.slot_status(i, slot, now)
             set_badge(s, text, tone)
@@ -1068,7 +1048,7 @@ class App(ctk.CTk):
                 if selected is None:
                     self.post_log(f"ERRO: {fixed_label}. Nova tentativa em {retry} min (dentro da tolerância).")
                     return
-                self.post_log(f"Fixo do dia: {fixed_label}.")
+                self.post_log(f"Fixo do dia: vídeo de {fixed_label}.")
             else:
                 available = available_media(resolve_path(BASE_DIR, cfg.get("random_folder", "")), all_fixed_paths(cfg))
                 if not available:
@@ -1108,7 +1088,7 @@ class App(ctk.CTk):
                 except Exception as exc:
                     self.post_log(f"Publicação confirmada, mas erro ao mover: {exc}")
             else:
-                self.post_log(f"Publicação fixa confirmada ({fixed_label}). Amanhã sai o vídeo seguinte da rotação.")
+                self.post_log(f"Publicação fixa confirmada (vídeo de {fixed_label}).")
             self.post_refresh()
         finally:
             self.publishing = False
@@ -1127,7 +1107,7 @@ class App(ctk.CTk):
         selected, fixed_label, _idx = self.rotation.pick(self.cfg, datetime.now().date())
         if selected is None:
             self.log_message(f"Não foi possível publicar o fixo: {fixed_label}."); return
-        self.log_message(f"Publicação manual do fixo de hoje ({fixed_label}): {selected.name}. A rotação não avança.")
+        self.log_message(f"Publicação manual do fixo de hoje ({fixed_label}): {selected.name}.")
         self.publishing = True
         threading.Thread(target=self.manual_fixed_worker, args=(selected,), daemon=True).start()
 
@@ -1150,7 +1130,7 @@ class App(ctk.CTk):
     def publish_random_now(self):
         if not self._can_publish_manually(): return
         available = available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()),
-                                    [e.get().strip() for e in self.fixed_entries] + [self.saturday_entry.get().strip()])
+                                    [e.get().strip() for e in self.fixed_entries])
         if not available: self.log_message("Não existem aleatórios disponíveis."); return
         selected = random.choice(available); self.log_message(f"Publicação manual aleatória: {selected.name}")
         published = self._published_folder({"published_folder": self.published_entry.get().strip()})
