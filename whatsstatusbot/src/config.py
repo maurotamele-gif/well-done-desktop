@@ -20,6 +20,12 @@ DEFAULT_CONFIG = {
     "notify_published": True,
     "notify_failed": True,
     "notify_summary": True,
+    # Lembretes enviados pela Central se o portátil não estiver disponível
+    "central_url": "https://shimmering-empathy-production-7843.up.railway.app",
+    "remind_15": True,
+    "remind_5": True,
+    # Publicar no mesmo dia os horários perdidos com o PC desligado/suspenso
+    "catch_up": True,
     "random_folder": "Conteudos/Aleatorios",
     "published_folder": "Publicados",
     "slots": [

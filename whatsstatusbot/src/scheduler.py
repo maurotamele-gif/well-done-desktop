@@ -64,6 +64,11 @@ class SchedulerState:
     def status(self, date_text, slot_index):
         return self.data.get(self.key(date_text, slot_index))
 
+    def mark_catchup(self, date_text, slot_index):
+        """Horário perdido porque o PC estava desligado/suspenso: publicar logo que possível (mesmo dia)."""
+        self.data[self.key(date_text, slot_index)] = "catchup"
+        self.save()
+
     def mark_missed(self, date_text, slot_index):
         self.data[self.key(date_text, slot_index)] = "missed"
         self.save()

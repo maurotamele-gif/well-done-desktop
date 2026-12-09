@@ -80,3 +80,32 @@ def send(url, key, event, title, body=""):
         return False, f"A Gestão respondeu {exc.code}. {detail}".strip()
     except Exception as exc:
         return False, f"Sem ligação à Gestão: {exc}"
+
+
+# ---------------- Central de Publicações: sinal de vida (para os lembretes) ----------------
+DEFAULT_CENTRAL_URL = "https://shimmering-empathy-production-7843.up.railway.app"
+
+
+def heartbeat(central_url, key, payload):
+    """Diz à Central que o portátil está disponível. Devolve (ok, mensagem)."""
+    url = (central_url or "").strip().rstrip("/")
+    if not url or not key:
+        return False, "Por configurar."
+    if not url.startswith("https://"):
+        return False, "O endereço da Central tem de começar por https://"
+    req = urllib.request.Request(
+        f"{url}/api/whatsstatusbot/heartbeat", data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "X-Integration-Key": key, "User-Agent": USER_AGENT},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            json.loads(resp.read().decode("utf-8") or "{}")
+        return True, "Ligado à Central."
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return False, "A Central recusou a chave."
+        if exc.code == 404:
+            return False, "A Central ainda não tem a função de lembretes (falta actualizar a Central)."
+        return False, f"A Central respondeu {exc.code}."
+    except Exception as exc:
+        return False, f"Sem ligação à Central: {exc}"

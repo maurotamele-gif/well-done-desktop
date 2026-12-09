@@ -106,7 +106,32 @@ def installed_copy(base_dir):
         return False
 
 
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def write_update_script(path):
+    """Cria um .cmd que espera o programa fechar e corre o instalador em silêncio.
+
+    (Versões até à 1.11.0 passavam tudo numa só linha ao cmd e as aspas ficavam
+    estragadas: o instalador nunca chegava a correr.)
+    """
+    path = Path(path)
+    script = path.with_name("WhatsStatusBot-actualizar.cmd")
+    log = path.with_name("WhatsStatusBot-actualizar.log")
+    script.write_text(
+        "@echo off\r\n"
+        "ping -n 6 127.0.0.1 >nul\r\n"
+        f'"{path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="{log}"\r\n',
+        encoding="mbcs" if os.name == "nt" else "utf-8",
+    )
+    return script
+
+
 def launch_installer(path):
     """Corre o instalador em silêncio uns segundos depois (dá tempo ao programa de fechar)."""
-    command = f'ping -n 6 127.0.0.1 >nul & "{path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-'
-    subprocess.Popen(["cmd", "/c", command], creationflags=CREATE_NO_WINDOW, close_fds=True)
+    script = write_update_script(path)
+    args = ["cmd", "/c", str(script)]  # sem aspas dentro dos argumentos
+    try:
+        subprocess.Popen(args, creationflags=CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, close_fds=True)
+    except OSError:
+        subprocess.Popen(args, creationflags=CREATE_NO_WINDOW, close_fds=True)

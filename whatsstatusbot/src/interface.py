@@ -27,7 +27,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.12.0"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -57,6 +57,10 @@ def available_media(random_folder, fixed_files):
     if excluded:
         files = [p for p in files if p.resolve() not in excluded]
     return files
+
+
+def _date_of(date_text):
+    return datetime.strptime(str(date_text)[:10], "%Y-%m-%d")
 
 
 def relative_to_base(value):
@@ -248,6 +252,10 @@ class App(ctk.CTk):
         self.last_error = {}           # (data, horário) -> última mensagem de erro
         self.wa_open = None            # WhatsApp aberto? (verificado a cada minuto)
         self.history_filter = "Todas"
+        self.alive_since = datetime.now()   # desde quando o programa está a correr sem interrupção (arranque ou retoma)
+        self.last_tick_at = None
+        self.catchup_attempts = {}          # (data, horário) -> tentativas de recuperação
+        self.central_state = (None, "")     # resultado do último sinal de vida
         self.last_attempt = {}
         self.running = False
         self.worker = None
@@ -313,6 +321,7 @@ class App(ctk.CTk):
         self.after(300, self._apply_taskbar_icon)
         self.after(60_000, self.check_updates)  # 1 minuto depois de abrir, depois a cada 6 horas
         self.after(5_000, self.check_whatsapp)   # a cada minuto
+        self.after(8_000, self.send_heartbeat)   # sinal de vida para a Central, a cada minuto
         self._bind_shortcuts()
 
     # ---------------------------------------------------------------- UI
@@ -527,7 +536,9 @@ class App(ctk.CTk):
         self.start_windows_var = ctk.BooleanVar(value=self.cfg.get("start_with_windows", False))
         self.auto_schedule_var = ctk.BooleanVar(value=self.cfg.get("auto_start_scheduler", True))
         switch(c2, "Iniciar automaticamente com o Windows", self.start_windows_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
-        switch(c2, "Iniciar o agendamento ao abrir o programa", self.auto_schedule_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 16))
+        switch(c2, "Iniciar o agendamento ao abrir o programa", self.auto_schedule_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
+        self.catch_up_var = ctk.BooleanVar(value=self.cfg.get("catch_up", True))
+        switch(c2, "Publicar os horários perdidos quando o PC voltar a ligar (no mesmo dia)", self.catch_up_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 16))
 
     # ---- Histórico ----
     def _build_historico(self, page):
@@ -664,6 +675,9 @@ class App(ctk.CTk):
         r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 8))
         label(r, "Chave", 13, "muted", semi=True, width=110, anchor="w").pack(side="left")
         self.gestao_key_entry = entry(r, show="•"); self.gestao_key_entry.pack(side="left", fill="x", expand=True)
+        r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 8))
+        label(r, "Central", 13, "muted", semi=True, width=110, anchor="w").pack(side="left")
+        self.central_url_entry = entry(r, placeholder_text=gestao.DEFAULT_CENTRAL_URL); self.central_url_entry.pack(side="left", fill="x", expand=True)
         r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(4, 16))
         self.gestao_badge = badge(r, "Por configurar", "muted"); self.gestao_badge.pack(side="left")
         self.gestao_text = label(r, "", 12.5, "muted", wraplength=640, justify="left"); self.gestao_text.pack(side="left", padx=10)
@@ -677,14 +691,62 @@ class App(ctk.CTk):
         switch(c2, "Quando um horário falha ou fica por publicar (com o motivo)", self.notify_fail_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
         switch(c2, "Resumo do dia (depois do último horário)", self.notify_summary_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 16))
 
+        c4 = card(page); c4.pack(fill="x", padx=28, pady=(16, 0))
+        card_header(c4, "Lembretes antes de cada horário",
+                    "Enviados pela Central de Publicações (que está sempre ligada) SÓ quando o portátil não está disponível: "
+                    "desligado, suspenso, sem Internet ou com o agendamento parado. Se estiver tudo bem, não recebe nada.")
+        self.remind15_var = ctk.BooleanVar(value=self.cfg.get("remind_15", True))
+        self.remind5_var = ctk.BooleanVar(value=self.cfg.get("remind_5", True))
+        switch(c4, "15 minutos antes", self.remind15_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
+        switch(c4, "5 minutos antes", self.remind5_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
+        r = ctk.CTkFrame(c4, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(4, 16))
+        self.central_badge = badge(r, "A verificar…", "muted"); self.central_badge.pack(side="left")
+        self.central_text = label(r, "", 12.5, "muted", wraplength=640, justify="left"); self.central_text.pack(side="left", padx=10)
+
         c3 = card(page); c3.pack(fill="x", padx=28, pady=(16, 28))
         card_header(c3, "Quem recebe",
                     "Os números escolhem-se na Gestão: Administração → Avisos WhatsApp. Cada contacto recebe os avisos dos tipos "
                     "«Central: publicação feita com sucesso» (status publicado e resumo sem falhas) e "
-                    "«Central: publicação falhou ou ficou parcial» (falhas e resumo com falhas).")
+                    "«Central: publicação falhou ou ficou parcial» (falhas, resumo com falhas e lembretes).")
 
     def _gestao_key(self):
         return gestao.unprotect(self.cfg.get("gestao_key_protected", ""))
+
+    def _central_url(self):
+        return (self.cfg.get("central_url") or gestao.DEFAULT_CENTRAL_URL).strip()
+
+    def send_heartbeat(self):
+        """Sinal de vida para a Central (a cada minuto): é o que evita os lembretes quando está tudo bem."""
+        self.after(60_000, self.send_heartbeat)
+        key = self._gestao_key()
+        if not key:
+            return
+        reminders = ([15] if self.cfg.get("remind_15", True) else []) + ([5] if self.cfg.get("remind_5", True) else [])
+        payload = {
+            "version": APP_VERSION, "running": self.running, "pc": os.environ.get("COMPUTERNAME", ""),
+            "slots": [{"time": sl.get("time"), "enabled": bool(sl.get("enabled")), "mode": sl.get("mode")}
+                      for sl in self.sched_cfg.get("slots", [])[:3]],
+            "publish_days": self.sched_cfg.get("publish_days", DEFAULT_PUBLISH_DAYS),
+            "reminders": reminders,
+        }
+        url = self._central_url()
+
+        def worker():
+            ok, msg = gestao.heartbeat(url, key, payload)
+            self.ui_queue.put(("central", (ok, msg)))
+        threading.Thread(target=worker, daemon=True, name="WhatsStatusHeartbeat").start()
+
+    def on_central_state(self, ok, msg):
+        before = self.central_state[0]
+        self.central_state = (ok, msg)
+        if ok:
+            set_badge(self.central_badge, "Ligado à Central", "ok")
+            self.central_text.configure(text=f"Último sinal: {datetime.now():%H:%M}. Os lembretes só são enviados se o portátil deixar de estar disponível.")
+        else:
+            set_badge(self.central_badge, "Sem ligação", "warn")
+            self.central_text.configure(text=msg)
+            if before is True:
+                self.log_message(f"Lembretes: {msg}")
 
     def _gestao_url(self):
         return (self.cfg.get("gestao_url") or gestao.DEFAULT_URL).strip()
@@ -707,6 +769,10 @@ class App(ctk.CTk):
             self.toast("O endereço da Gestão tem de começar por https://", "bad"); return
         key = self.gestao_key_entry.get().strip()
         self.cfg["gestao_url"] = url.rstrip("/")
+        central = self.central_url_entry.get().strip() or gestao.DEFAULT_CENTRAL_URL
+        if not central.startswith("https://"):
+            self.toast("O endereço da Central tem de começar por https://", "bad"); return
+        self.cfg["central_url"] = central.rstrip("/")
         if key:
             self.cfg["gestao_key_protected"] = gestao.protect(key)
             self.gestao_key_entry.delete(0, "end")
@@ -716,7 +782,8 @@ class App(ctk.CTk):
         self.toast("Ligação à Gestão guardada.")
 
     def test_gestao_notify(self):
-        if self.gestao_key_entry.get().strip() or self.gestao_url_entry.get().strip() != self._gestao_url():
+        if (self.gestao_key_entry.get().strip() or self.gestao_url_entry.get().strip() != self._gestao_url()
+                or self.central_url_entry.get().strip() != self._central_url()):
             self.save_gestao()
         if not self._gestao_key():
             self.toast("Cole primeiro a chave de integração e carregue em Guardar.", "warn"); return
@@ -1002,7 +1069,7 @@ class App(ctk.CTk):
             return
         date_text = now.strftime("%Y-%m-%d")
         grace = timedelta(minutes=max(1, int(self.sched_cfg.get("grace_minutes", 10))))
-        enabled, last_end, ok_count = 0, None, 0
+        enabled, last_end, ok_count, pending_catchup = 0, None, 0, False
         for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
             if not slot.get("enabled"): continue
             try: start = self._slot_datetime(slot, now)
@@ -1014,9 +1081,20 @@ class App(ctk.CTk):
             if status in ("done", "unconfirmed"):
                 ok_count += status == "done"
                 continue
-            if status == "missed" or now < end or self.publishing:
+            if status in ("missed", "catchup") or now < end or self.publishing:
+                if status == "catchup": pending_catchup = True
                 continue
-            if self.started_at and self.started_at > end:
+            never_tried = (date_text, i) not in self.last_attempt
+            if self.sched_cfg.get("catch_up", True) and never_tried and self.alive_since > start:
+                # O PC/programa não estava a funcionar à hora: publica agora (recuperação)
+                self.scheduler_state.mark_catchup(date_text, i)
+                pending_catchup = True
+                self.log_message(f"O horário das {slot.get('time')} ficou para trás (PC desligado ou suspenso). "
+                                 "Vai ser publicado agora.")
+                self.toast(f"A recuperar o horário das {slot.get('time')}: vai ser publicado agora.", "info", 6000)
+                self.notify("A recuperar horário", f"O status das {slot.get('time')} vai ser publicado agora.")
+                continue
+            if self.alive_since > start or (self.started_at and self.started_at > end):
                 reason = "O programa não estava a funcionar a essa hora (PC desligado, suspenso ou programa fechado)."
             else:
                 reason = self.last_error.get((date_text, i)) or "Não foi possível publicar dentro da tolerância."
@@ -1028,7 +1106,7 @@ class App(ctk.CTk):
             self.notify("Horário não publicado", f"{slot.get('time')}: {reason}")
             self.wa_notify("failed", "Status do WhatsApp NÃO publicado", f"{slot.get('time')} · {kind}\nMotivo: {reason}")
             self.toast(f"O horário das {slot.get('time')} não foi publicado. Veja o Histórico.", "bad", 8000)
-        if enabled and last_end and now >= last_end and not self.publishing:
+        if enabled and last_end and now >= last_end and not self.publishing and not pending_catchup:
             if not self.scheduler_state.flag(date_text, "summary"):
                 text = f"Hoje: {ok_count} de {enabled} status publicados."
                 self.log_message("Resumo do dia — " + text)
@@ -1080,6 +1158,10 @@ class App(ctk.CTk):
             self.mode_vars[i].set(slot.get("mode", "Aleatório"))
         self.update_energy_texts()
         self.gestao_url_entry.insert(0, self._gestao_url())
+        self.central_url_entry.insert(0, self._central_url())
+        if not self._gestao_key():
+            set_badge(self.central_badge, "Por configurar", "muted")
+            self.central_text.configure(text="Precisa da chave de integração (acima).")
         if self._gestao_key():
             self.gestao_key_entry.configure(placeholder_text="•••••••• (chave guardada — escreva outra para substituir)")
         else:
@@ -1125,6 +1207,7 @@ class App(ctk.CTk):
                     if self.pages["historico"].winfo_ismapped(): self.render_history()
                 elif kind == "wa": self.on_whatsapp_state(value)
                 elif kind == "gestao": self.update_gestao_status(*value)
+                elif kind == "central": self.on_central_state(*value)
         except queue.Empty:
             pass
 
@@ -1147,6 +1230,9 @@ class App(ctk.CTk):
             "notify_published": bool(self.notify_ok_var.get()),
             "notify_failed": bool(self.notify_fail_var.get()),
             "notify_summary": bool(self.notify_summary_var.get()),
+            "remind_15": bool(self.remind15_var.get()),
+            "remind_5": bool(self.remind5_var.get()),
+            "catch_up": bool(self.catch_up_var.get()),
             "fixed_files": [e.get().strip() for e in self.fixed_entries],
             "saturday_file": "",
             "fixed_file": next((e.get().strip() for e in self.fixed_entries if e.get().strip()), ""),
@@ -1250,6 +1336,8 @@ class App(ctk.CTk):
         state = self.scheduler_state.data.get(self.scheduler_state.key(date_text, index))
         if state == "done": return "Publicado", "ok"
         if state == "unconfirmed": return "Por confirmar", "warn"
+        if state == "catchup": return ("A recuperar…" if self.publishing else "A recuperar"), "warn"
+        if state == "missed": return "Não publicado", "bad"
         try: start = self._slot_datetime(slot, now)
         except Exception: return "Horário inválido", "bad"
         if now < start: return ("Agendado", "info") if self.running else ("Parado", "muted")
@@ -1353,7 +1441,8 @@ class App(ctk.CTk):
     def slot_due(self, index, slot, now, date_text):
         if not slot.get("enabled"): return False
         if not self.publishes_on(now): return False
-        if not self._in_window(slot, now): return False
+        catching_up = self.scheduler_state.status(date_text, index) == "catchup"
+        if not catching_up and not self._in_window(slot, now): return False
         if self.scheduler_state.finished(date_text, index): return False
         last = self.last_attempt.get((date_text, index))
         retry = max(1, int(self.sched_cfg.get("retry_minutes", 2)))
@@ -1407,8 +1496,22 @@ class App(ctk.CTk):
         self.last_attempt[(date_text, index)] = datetime.now()
         mode = slot.get("mode")
         retry = int(cfg.get("retry_minutes", 2))
+        catching_up = self.scheduler_state.status(date_text, index) == "catchup"
+        if catching_up:
+            n = self.catchup_attempts.get((date_text, index), 0) + 1
+            self.catchup_attempts[(date_text, index)] = n
+            if n > 3:
+                self.publishing = False
+                reason = self.last_error.get((date_text, index)) or "A recuperação falhou 3 vezes."
+                self.scheduler_state.mark_missed(date_text, index)
+                kind = f"Fixo · {DAY_SHORT[_date_of(date_text).weekday()]}" if mode == "Fixo" else "Aleatório"
+                self.record(slot.get("time"), kind + " (recuperação)", "", "missed", reason)
+                self.post_log(f"ATENÇÃO: não foi possível recuperar o horário das {slot.get('time')}. {reason}")
+                self.notify("Horário não publicado", f"{slot.get('time')}: {reason}")
+                self.wa_notify("failed", "Status do WhatsApp NÃO publicado", f"{slot.get('time')} · recuperação falhou\nMotivo: {reason}")
+                return
         try:
-            self.post_log(f"Horário {slot.get('time')} atingido. Modo: {mode}.")
+            self.post_log(f"Horário {slot.get('time')} {'a recuperar' if catching_up else 'atingido'}. Modo: {mode}.")
             rot_idx, fixed_label, kind_label = None, "", "Aleatório"
             if mode == "Fixo":
                 selected, fixed_label, rot_idx = self.rotation.pick(cfg, date_text)
@@ -1425,6 +1528,8 @@ class App(ctk.CTk):
                     self.post_log(f"Aleatório: não existem ficheiros disponíveis. Nova tentativa em {retry} min (dentro da tolerância).")
                     return
                 selected = random.choice(available)
+            if catching_up:
+                kind_label += " (recuperado)"
 
             if not self._prepare_screen():
                 self.last_error[(date_text, index)] = "O ecrã do Windows estava bloqueado (PIN)."
@@ -1583,6 +1688,8 @@ class App(ctk.CTk):
         if self.test_publish_at is not None and self.test_publish_at - lead <= now: return True
         if not self.running or not self.publishes_on(now): return False
         date_text = now.strftime("%Y-%m-%d")
+        for i in range(3):
+            if self.scheduler_state.status(date_text, i) == "catchup": return True
         for i, slot in enumerate(cfg.get("slots", [])[:3]):
             if not slot.get("enabled"): continue
             try: start = self._slot_datetime(slot, now)
@@ -1752,6 +1859,10 @@ class App(ctk.CTk):
 
     def tick(self):
         if self.exit_requested: return
+        now_t = datetime.now()
+        if self.last_tick_at is not None and now_t - self.last_tick_at > timedelta(seconds=90):
+            self.alive_since = now_t  # o PC esteve parado (suspenso/hibernado)
+        self.last_tick_at = now_t
         self.process_action_queue()
         if self.exit_requested: return
         self.process_ui_queue()

@@ -67,6 +67,28 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
           Compress-Archive -Path dist/WhatsStatusBot -DestinationPath Output/WhatsStatusBot-Portatil.zip
 
+      - name: Testar a instalação silenciosa (igual a uma actualização automática)
+        run: |
+          $setup = (Resolve-Path "Output/WhatsStatusBot-Setup.exe").Path
+          $script = python -c "import sys; sys.path.insert(0, '.'); from src.updater import write_update_script; print(write_update_script(sys.argv[1]))" "$setup"
+          Write-Host "Script: $script"
+          Get-Content $script
+          cmd /c "$script"
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\WhatsStatusBot\WhatsStatusBot.exe"
+          if (-not (Test-Path $exe)) {
+            Get-Content (Join-Path (Split-Path $setup) "WhatsStatusBot-actualizar.log") -ErrorAction SilentlyContinue | Select-Object -Last 40
+            throw "A instalação silenciosa falhou"
+          }
+          Write-Host "Instalado em $exe"
+          Start-Sleep -Seconds 20
+          $p = Get-Process WhatsStatusBot -ErrorAction SilentlyContinue
+          if (-not $p) {
+            Get-Content (Join-Path (Split-Path $exe) "Logs\erros.txt") -ErrorAction SilentlyContinue
+            throw "O programa não abriu depois da instalação silenciosa"
+          }
+          Write-Host "O programa abriu sozinho depois da instalação (como numa actualização)."
+          Stop-Process -Name WhatsStatusBot -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: WhatsStatusBot

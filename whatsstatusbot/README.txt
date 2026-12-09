@@ -1,4 +1,16 @@
-WhatsStatusBot v1.11.0 — Well Done | Status do WhatsApp
+WhatsStatusBot v1.12.0 — Well Done | Status do WhatsApp
+
+NOVO NA v1.12.0
+- CORRIGIDO: as actualizações automáticas descarregavam mas o instalador não corria
+  (aspas mal formadas no comando). Esta versão tem de ser instalada à mão UMA vez;
+  daí em diante actualiza-se sozinha. Cada versão é agora testada no GitHub com uma
+  instalação silenciosa antes de ser publicada.
+- LEMBRETES no WhatsApp 15 e 5 minutos antes de cada horário, enviados pela Central de
+  Publicações só quando o portátil NÃO está disponível (desligado, suspenso, sem Internet
+  ou agendamento parado). O programa envia um «sinal de vida» à Central a cada minuto.
+- RECUPERAÇÃO: se o PC estava desligado/suspenso à hora de um horário, ao voltar a ligar
+  publica-o no mesmo dia (até 3 tentativas). Opção na Agenda.
+
 
 NOVO NA v1.11.0
 - AVISOS POR WHATSAPP através da Gestão (a mesma ligação da Central de Publicações):
