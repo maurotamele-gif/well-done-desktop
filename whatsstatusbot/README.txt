@@ -1,4 +1,12 @@
-WhatsStatusBot v1.9.8 — Well Done | Fixo (rotação) + Aleatório
+WhatsStatusBot v1.9.9 — Well Done | Fixo (rotação) + Aleatório
+
+NOVO NA v1.9.9
+- ACTUALIZAÇÕES AUTOMÁTICAS: o programa procura versões novas no GitHub (1 min depois de abrir
+  e a cada 6 horas), descarrega-as e instala-as sozinho quando não há publicação a decorrer nem
+  nos 15 minutos seguintes. Fecha, actualiza e volta a abrir na bandeja. Página «Actualizações».
+- Só a cópia instalada com o WhatsStatusBot-Setup.exe se actualiza sozinha (a portátil só avisa).
+- Cada versão fica em github.com/maurotamele-gif/well-done-desktop/releases.
+
 
 NOVO NA v1.9.8
 - Vídeos fixos em ROTAÇÃO: até 6 vídeos (Conteúdos). O horário «Fixo» publica um por dia,

@@ -1,6 +1,6 @@
 ; Instalador do WhatsStatusBot (Inno Setup 6). Gerado pelo GitHub Actions.
 ; Instala na pasta do utilizador (não precisa de administrador) e cria atalhos com o ícone Well Done.
-#define AppVersion "1.9.8"
+#define AppVersion "1.9.9"
 
 [Setup]
 AppId={{6C1E3B52-9A57-4C8E-9F0A-57A7E5D1B0D7}
@@ -47,6 +47,8 @@ Name: "{userdesktop}\Well Done WhatsStatusBot"; Filename: "{app}\WhatsStatusBot.
 
 [Run]
 Filename: "{app}\WhatsStatusBot.exe"; Description: "Abrir o WhatsStatusBot agora"; Flags: nowait postinstall skipifsilent
+; Actualização automática (instalação silenciosa): volta a abrir o programa na bandeja
+Filename: "{app}\WhatsStatusBot.exe"; Parameters: "--minimized"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"

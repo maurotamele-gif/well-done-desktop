@@ -12,6 +12,8 @@ DEFAULT_CONFIG = {
     "saturday_file": "",
     # Dias em que se publica (0 = segunda ... 6 = domingo). Por defeito: segunda a sábado.
     "publish_days": [0, 1, 2, 3, 4, 5],
+    # Procurar e instalar actualizações do GitHub automaticamente.
+    "auto_update": True,
     "random_folder": "Conteudos/Aleatorios",
     "published_folder": "Publicados",
     "slots": [

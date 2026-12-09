@@ -28,5 +28,5 @@ Programa Windows que publica os status do WhatsApp da Well Done nos horários ma
    - **`WhatsStatusBot-Setup.exe`** (recomendado): instala sem administrador, cria o atalho «Well Done WhatsStatusBot» no Ambiente de trabalho e no Menu Iniciar. Não precisa de Python.
    - `WhatsStatusBot-Portatil.zip`: a mesma aplicação, sem instalar.
 3. As actualizações mantêm a configuração, o histórico e os conteúdos. Na primeira instalação, a configuração de `C:\WhatsStatusBot` é importada automaticamente.
-4. Para versões fixas, crie uma etiqueta `whatsstatusbot-v1.9.7`; os ficheiros ficam em **Releases**.
+4. Cada alteração em `whatsstatusbot/` gera sozinha uma Release `whatsstatusbot-vX.Y.Z` (versão do `installer.iss`). O programa instalado procura estas Releases e **actualiza-se sozinho**. Para lançar uma versão nova, aumente a versão em `installer.iss`, `version_info.txt` e `src/interface.py`.
 

@@ -12,7 +12,7 @@ from pathlib import Path
 import customtkinter as ctk
 from tkinter import messagebox
 
-from src import dialogs, power, theme
+from src import dialogs, power, theme, updater
 from src.config import load_config, save_config
 from src.detector import list_media
 from src.logger import LOG_FILE, register
@@ -25,7 +25,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.9.8"
+APP_VERSION = "1.9.9"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -217,6 +217,10 @@ class App(ctk.CTk):
         self.recent = deque(maxlen=7)
         self.start_hidden = "--minimized" in sys.argv
         self.started_at = None
+        self.update_info = None        # versão nova encontrada
+        self.update_path = None        # instalador descarregado, à espera de um momento seguro
+        self.update_busy = False
+        self.update_last_check = None
         self.tick_count = 0
         self.standby_type = "unknown"
 
@@ -263,6 +267,7 @@ class App(ctk.CTk):
         self.after(500, self.tick)
         self.after(1200, self._apply_start_hidden)
         self.after(300, self._apply_taskbar_icon)
+        self.after(60_000, self.check_updates)  # 1 minuto depois de abrir, depois a cada 6 horas
 
     # ---------------------------------------------------------------- UI
     def build_ui(self):
@@ -294,7 +299,7 @@ class App(ctk.CTk):
         self.nav = {}
         groups = [("Principal", [("painel", "Painel", "home"), ("conteudos", "Conteúdos", "photo"),
                                  ("agenda", "Agenda", "calendar"), ("historico", "Histórico", "history")]),
-                  ("Sistema", [("energia", "Energia", "power")])]
+                  ("Sistema", [("energia", "Energia", "power"), ("actualizacoes", "Actualizações", "download")])]
         for title, items in groups:
             label(side, title.upper(), 10.5, "faint", semi=True).pack(anchor="w", padx=26, pady=(14, 4))
             for key, text, icon in items:
@@ -315,7 +320,7 @@ class App(ctk.CTk):
         main = ctk.CTkFrame(self, fg_color=C["bg"], corner_radius=0)
         main.grid(row=0, column=2, sticky="nsew")
         self.pages = {}
-        for key in ("painel", "conteudos", "agenda", "energia"):
+        for key in ("painel", "conteudos", "agenda", "energia", "actualizacoes"):
             page = ctk.CTkScrollableFrame(main, fg_color=C["bg"], corner_radius=0,
                                           scrollbar_button_color=C["surface3"], scrollbar_button_hover_color=C["line_strong"])
             self.pages[key] = page
@@ -326,6 +331,7 @@ class App(ctk.CTk):
         self._build_agenda(self.pages["agenda"])
         self._build_historico(self.pages["historico"])
         self._build_energia(self.pages["energia"])
+        self._build_actualizacoes(self.pages["actualizacoes"])
 
         self.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -531,6 +537,99 @@ class App(ctk.CTk):
         label(r, "Só para o modo «Suspender e acordar»: suspenda o PC logo a seguir.", 12.5, "muted",
               wraplength=460, justify="left").pack(side="left", padx=12)
 
+    # ---- Actualizações ----
+    def _build_actualizacoes(self, page):
+        self._page_header(page, "Actualizações", "O programa procura versões novas no GitHub e instala-as sozinho.", [
+            dict(text="Verificar agora", command=lambda: self.check_updates(manual=True), kind="primary"),
+        ])
+        c = card(page); c.pack(fill="x", padx=28)
+        card_header(c, "Versão instalada")
+        r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 8))
+        label(r, f"v{APP_VERSION}", 26, weight="bold").pack(side="left")
+        self.update_badge = badge(r, "Por verificar", "muted"); self.update_badge.pack(side="left", padx=12)
+        self.update_text = label(c, "A primeira verificação é feita 1 minuto depois de abrir o programa, e depois a cada 6 horas.",
+                                 12.5, "muted", wraplength=760, justify="left")
+        self.update_text.pack(anchor="w", padx=18, pady=(0, 16))
+
+        c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 28))
+        card_header(c2, "Instalação automática",
+                    "A actualização só é instalada quando não há publicação a decorrer nem nos 15 minutos seguintes. "
+                    "O programa fecha, actualiza e volta a abrir sozinho (cerca de 30 segundos). "
+                    "A configuração, os horários e o histórico mantêm-se.")
+        self.auto_update_var = ctk.BooleanVar(value=self.cfg.get("auto_update", True))
+        switch(c2, "Instalar actualizações automaticamente", self.auto_update_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 16))
+
+    def check_updates(self, manual=False):
+        if not manual:
+            self.after(6 * 3600 * 1000, self.check_updates)
+        if self.update_busy: return
+        if self.update_path:
+            if manual: self.log_message(f"A actualização v{self.update_info['version']} já está descarregada; instala no próximo momento seguro.")
+            return
+        self.update_busy = True
+        if manual:
+            set_badge(self.update_badge, "A verificar…", "muted")
+        auto = self.cfg.get("auto_update", True)
+
+        def worker():
+            info, path, error = None, None, None
+            try:
+                info = updater.check_latest(APP_VERSION)
+                if info and auto and updater.installed_copy(BASE_DIR):
+                    path = updater.download(info)
+            except Exception as exc:
+                error = str(exc)
+            self.ui_queue.put(("update", (info, path, error, manual)))
+        threading.Thread(target=worker, daemon=True, name="WhatsStatusUpdate").start()
+
+    def on_update_result(self, info, path, error, manual):
+        self.update_busy = False
+        self.update_last_check = datetime.now()
+        when = f"Última verificação: {self.update_last_check:%d/%m %H:%M}."
+        if error:
+            set_badge(self.update_badge, "Sem ligação", "warn")
+            self.update_text.configure(text=f"Não foi possível verificar ({error}). {when}")
+            if manual: self.log_message(f"Actualizações: não foi possível verificar ({error}).")
+            return
+        if not info:
+            set_badge(self.update_badge, "Actualizado", "ok")
+            self.update_text.configure(text=f"Tem a versão mais recente. {when}")
+            if manual: self.log_message("Actualizações: já tem a versão mais recente.")
+            return
+        self.update_info = info
+        if path:
+            self.update_path = path
+            set_badge(self.update_badge, f"v{info['version']} pronta", "info")
+            self.update_text.configure(text=f"A versão {info['version']} foi descarregada e será instalada no próximo momento seguro. {when}")
+            self.log_message(f"Actualização v{info['version']} descarregada. Será instalada quando não houver publicações próximas.")
+        else:
+            set_badge(self.update_badge, f"v{info['version']} disponível", "warn")
+            reason = ("A instalação automática está desligada." if not self.cfg.get("auto_update", True) else
+                      "Esta cópia não foi instalada com o WhatsStatusBot-Setup.exe, por isso não se actualiza sozinha.")
+            self.update_text.configure(text=f"Há uma versão nova ({info['version']}). {reason} "
+                                            f"Descarregue-a em github.com/{updater.REPO}/releases. {when}")
+            self.log_message(f"Actualização v{info['version']} disponível. {reason}")
+            self.notify("Actualização disponível", f"WhatsStatusBot v{info['version']}")
+
+    def _safe_to_update(self, now):
+        if self.publishing or self.awake_needed(now) or self.test_publish_at is not None:
+            return False
+        nxt = self.next_publication(now)
+        return nxt is None or nxt[0] - now > timedelta(minutes=15)
+
+    def maybe_install_update(self, now):
+        if not self.update_path or not self.cfg.get("auto_update", True) or not self._safe_to_update(now):
+            return
+        path, version = self.update_path, self.update_info["version"]
+        self.update_path = None
+        try:
+            self.log_message(f"A instalar a actualização v{version}. O programa volta a abrir dentro de momentos.")
+            self.notify("A actualizar o WhatsStatusBot", f"Versão {version}. Volta a abrir sozinho.")
+            updater.launch_installer(path)
+            self.after(1500, self.exit_app)
+        except Exception as exc:
+            self.log_message(f"Não foi possível instalar a actualização: {exc}")
+
     def update_energy_texts(self):
         mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
         if mode == "always_on":
@@ -683,6 +782,7 @@ class App(ctk.CTk):
                 elif kind == "chosen": self.on_chosen(*value)
                 elif kind == "standby": self.on_standby(value)
                 elif kind == "resumed": self.on_resumed(value)
+                elif kind == "update": self.on_update_result(*value)
         except queue.Empty:
             pass
 
@@ -701,6 +801,7 @@ class App(ctk.CTk):
         energy_mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
         data.update({
             "publish_days": [i for i, v in enumerate(self.day_vars) if v.get()],
+            "auto_update": bool(self.auto_update_var.get()),
             "fixed_files": [e.get().strip() for e in self.fixed_entries],
             "saturday_file": self.saturday_entry.get().strip(),
             "fixed_file": next((e.get().strip() for e in self.fixed_entries if e.get().strip()), ""),
@@ -1287,6 +1388,8 @@ class App(ctk.CTk):
         self.process_ui_queue()
         try: self.manage_power(datetime.now())
         except Exception as exc: self.log_message(f"Erro na gestão de energia: {exc}")
+        try: self.maybe_install_update(datetime.now())
+        except Exception as exc: self.log_message(f"Erro na actualização: {exc}")
         self.tick_count += 1
         if self.tick_count % 4 == 0:  # a cada 2 s
             try: self.refresh()

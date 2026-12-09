@@ -49,7 +49,7 @@ ICONS = {
     "power": "", "play": "", "pause": "", "send": "",
     "shuffle": "", "pin": "", "folder": "", "save": "",
     "check": "", "clock": "", "test": "", "open": "",
-    "clear": "", "settings": "",
+    "clear": "", "settings": "", "download": "",
 }
 
 FONT = {"family": "Segoe UI", "semi": "Segoe UI Semibold", "icons": None}
