@@ -33,6 +33,13 @@ if __name__ == '__main__':
     except Exception:
         pass
 
+    # Erros inesperados (também nas tarefas em segundo plano) ficam em Logs\erros.txt
+    import threading
+    import traceback
+    from src.logger import register_error
+    sys.excepthook = lambda t, v, tb: register_error("".join(traceback.format_exception(t, v, tb)))
+    threading.excepthook = lambda a: register_error("".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
+
     from src.migrate import migrate_old_install
     note = migrate_old_install()
 

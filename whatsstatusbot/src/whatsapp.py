@@ -1,9 +1,23 @@
+import os
+import re
 import time
 from pathlib import Path
 from pywinauto import Desktop
 
 # Títulos aceites para a janela do WhatsApp Desktop (por ordem de preferência)
 WINDOW_TITLES = ("WhatsApp Beta", "WhatsApp")
+
+# Nomes dos botões em inglês e português (o primeiro que existir é usado)
+STATUS_NAMES = ("Status", "Estado")
+PHOTO_NAMES = ("Photo and video", "Photos and videos", "Photos & videos",
+               "Fotos e vídeos", "Foto e vídeo", "Fotografias e vídeos", "Fotografia e vídeo")
+MY_STATUS_NAMES = ("my status", "o meu status", "meu status", "o meu estado", "meu estado", "a minha atualização")
+REMOVE_NAMES = ("remove attachment", "remover anexo")
+# «Send 1 selected» / «Enviar 1 selecionado(s)»
+SEND_RE = re.compile(r"^(send|enviar)\s+(\d+)\s+(selected|selec?cionad[oa]s?)$", re.IGNORECASE)
+
+# Tempo máximo à espera do botão de enviar (vídeos grandes demoram a preparar)
+SEND_WAIT_SECONDS = 60
 
 
 class WhatsApp:
@@ -47,14 +61,17 @@ class WhatsApp:
             return False, f"Não foi possível activar o WhatsApp: {exc}"
         return True, f"WhatsApp encontrado e activado: {window.window_text()}"
 
-    def _find_button(self, window, name):
+    def _find_button(self, window, names):
+        if isinstance(names, str):
+            names = (names,)
+        wanted = {n.lower() for n in names}
         try:
             for button in window.descendants(control_type="Button"):
                 try:
                     if (
                         button.is_visible()
                         and button.is_enabled()
-                        and button.window_text().strip() == name
+                        and button.window_text().strip().lower() in wanted
                     ):
                         return button
                 except Exception:
@@ -63,16 +80,71 @@ class WhatsApp:
             pass
         return None
 
-    def _click_button(self, window, name):
-        button = self._find_button(window, name)
+    def _click_button(self, window, names):
+        if isinstance(names, str):
+            names = (names,)
+        button = self._find_button(window, names)
         if button is None:
-            return False, f"Botão {name!r} não foi encontrado."
+            return False, f"Botão {names[0]!r} não foi encontrado (WhatsApp em inglês ou português?)."
         try:
+            label = button.window_text().strip()
             button.click_input()
             time.sleep(1)
-            return True, f"Botão {name!r} clicado."
+            return True, f"Botão {label!r} clicado."
         except Exception as exc:
-            return False, f"Erro ao clicar {name!r}: {exc}"
+            return False, f"Erro ao clicar {names[0]!r}: {exc}"
+
+    def _send_buttons(self, window):
+        """[(quantidade, botão)] dos botões «Send N selected» visíveis."""
+        found = []
+        try:
+            for button in window.descendants(control_type="Button"):
+                try:
+                    if not button.is_visible():
+                        continue
+                    match = SEND_RE.match(button.window_text().strip())
+                    if match:
+                        found.append((int(match.group(2)), button))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return found
+
+    def _reset_composer(self, window):
+        """Fecha um rascunho de status preso (de uma tentativa anterior) antes de começar."""
+        closed = False
+        for _ in range(3):
+            if not self._send_buttons(window) and self._find_button(window, REMOVE_NAMES) is None:
+                break
+            try:
+                window.type_keys("{ESC}")
+                closed = True
+            except Exception:
+                pass
+            time.sleep(0.8)
+        if closed:
+            self._log("Rascunho anterior do WhatsApp fechado antes de publicar.")
+        return closed
+
+    def is_open(self):
+        return self._find_window() is not None
+
+    def ensure_open(self, wait_seconds=25):
+        """Abre o WhatsApp se estiver fechado. Devolve (ok, mensagem)."""
+        if self._find_window() is not None:
+            return True, "WhatsApp aberto."
+        try:
+            os.startfile("whatsapp:")
+        except Exception as exc:
+            return False, f"WhatsApp fechado e não foi possível abri-lo: {exc}"
+        end = time.time() + wait_seconds
+        while time.time() < end:
+            time.sleep(1.5)
+            if self._find_window() is not None:
+                time.sleep(4)  # dar tempo a carregar as conversas
+                return True, "WhatsApp estava fechado: foi aberto automaticamente."
+        return False, "WhatsApp fechado: tentei abri-lo, mas a janela não apareceu."
 
     def _find_open_dialog(self):
         for _ in range(20):
@@ -137,18 +209,19 @@ class WhatsApp:
         except Exception as exc:
             return False, f"Erro ao seleccionar ficheiro: {exc}"
 
-    def _wait_send(self, window, seconds=15):
+    def _wait_send(self, window, seconds=SEND_WAIT_SECONDS):
         end = time.time() + seconds
         while time.time() < end:
-            button = self._find_button(window, "Send 1 selected")
-            if button is not None:
-                return button
-            if self._find_button(window, "Send 2 selected") is not None:
+            buttons = self._send_buttons(window)
+            for count, button in buttons:
+                if count == 1:
+                    return button
+            if buttons:
                 return "SEND2"
             time.sleep(0.5)
         return None
 
-    def _confirm_return_to_status(self, window, seconds=20):
+    def _confirm_return_to_status(self, window, seconds=30):
         end = time.time() + seconds
         while time.time() < end:
             my_status = False
@@ -162,13 +235,9 @@ class WhatsApp:
                         name = element.window_text().strip().lower()
                         if not name:
                             continue
-                        if "my status" in name:
+                        if any(n in name for n in MY_STATUS_NAMES):
                             my_status = True
-                        if (
-                            "send 1 selected" in name
-                            or "send 2 selected" in name
-                            or "remove attachment" in name
-                        ):
+                        if SEND_RE.match(name) or any(n in name for n in REMOVE_NAMES):
                             composer = True
                     except Exception:
                         pass
@@ -188,6 +257,12 @@ class WhatsApp:
         if not ficheiro.exists():
             return False, "O ficheiro seleccionado não existe."
 
+        ok, message = self.ensure_open()
+        if not ok:
+            return False, message
+        if "automaticamente" in message:
+            self._log(message)
+
         ok, message = self.activate()
         self._log(message)
         if not ok:
@@ -197,14 +272,16 @@ class WhatsApp:
         if window is None:
             return False, "A janela do WhatsApp desapareceu após a activação."
 
-        ok, message = self._click_button(window, "Status")
+        self._reset_composer(window)
+
+        ok, message = self._click_button(window, STATUS_NAMES)
         self._log(message)
         if not ok:
             return False, message
 
         time.sleep(2)
 
-        ok, message = self._click_button(window, "Photo and video")
+        ok, message = self._click_button(window, PHOTO_NAMES)
         self._log(message)
         if not ok:
             return False, message
@@ -224,12 +301,14 @@ class WhatsApp:
 
         send = self._wait_send(window)
         if send == "SEND2":
+            self._reset_composer(window)
             return False, (
-                "O WhatsApp apresentou 'Send 2 selected'. "
-                "A publicação foi interrompida."
+                "O WhatsApp tinha mais de um ficheiro seleccionado. "
+                "O rascunho foi fechado e a publicação será tentada de novo."
             )
         if send is None:
-            return False, "O botão 'Send 1 selected' não foi detectado."
+            self._reset_composer(window)
+            return False, f"O botão de enviar não apareceu em {SEND_WAIT_SECONDS} s (ficheiro demasiado grande?)."
 
         try:
             self.send_clicked = True

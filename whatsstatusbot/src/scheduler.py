@@ -61,6 +61,22 @@ class SchedulerState:
         self.data[self.key(date_text, slot_index)] = "done"
         self.save()
 
+    def status(self, date_text, slot_index):
+        return self.data.get(self.key(date_text, slot_index))
+
+    def mark_missed(self, date_text, slot_index):
+        self.data[self.key(date_text, slot_index)] = "missed"
+        self.save()
+
+    def flag(self, date_text, name):
+        """Marcadores do dia (ex.: resumo enviado). Devolve True se já existia."""
+        key = f"{date_text}|{name}"
+        if self.data.get(key):
+            return True
+        self.data[key] = True
+        self.save()
+        return False
+
     def mark_unconfirmed(self, date_text, slot_index):
         self.data[self.key(date_text, slot_index)] = "unconfirmed"
         self.save()

@@ -1,4 +1,15 @@
-WhatsStatusBot v1.9.10 — Well Done | Fixo (um vídeo por dia) + Aleatório
+WhatsStatusBot v1.10.0 — Well Done | Status do WhatsApp
+
+NOVO NA v1.10.0 (versão PRO)
+- Mensagens de confirmação no canto (como na Central e na Gestão) em todas as acções.
+- Histórico profissional: tabela de publicações (Publicado / Por confirmar / Não publicado),
+  filtros, estatísticas (hoje, 7 dias, taxa de sucesso) e exportação para Excel (CSV).
+- Alertas: aviso quando um horário fica por publicar (com o motivo) e resumo no fim do dia.
+- WhatsApp: abre-o sozinho se estiver fechado; espera até 60 s por vídeos grandes; fecha
+  rascunhos presos; funciona em inglês e em português. Estado do WhatsApp no menu lateral.
+- Atalhos: Ctrl+S guardar · Ctrl+1…6 páginas · F5 actualizar.
+- Erros inesperados ficam em Logs\erros.txt; o histórico técnico roda ao chegar aos 2 MB.
+
 
 NOVO NA v1.9.10
 - Vídeos fixos: um para cada dia — Seg, Ter, Qua, Qui, Sex, Sáb (Conteúdos). Repete todas

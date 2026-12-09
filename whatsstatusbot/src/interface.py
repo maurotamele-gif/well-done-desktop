@@ -15,7 +15,9 @@ from tkinter import messagebox
 from src import dialogs, power, theme, updater
 from src.config import load_config, save_config
 from src.detector import list_media
-from src.logger import LOG_FILE, register
+from src.history import RESULT_LABELS, PublicationLog
+import traceback
+from src.logger import LOG_FILE, register, register_error
 from src.paths import ASSETS_DIR, BASE_DIR
 from src.rotation import DAY_FULL, DAY_SHORT, MAX_VIDEOS, RotationState, all_fixed_paths, weekly_files
 from src.scheduler import SchedulerState
@@ -25,7 +27,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.9.10"
+APP_VERSION = "1.10.0"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -142,6 +144,42 @@ def card_header(parent, title, subtitle=None):
     return head
 
 
+class Toast:
+    """Mensagem de confirmação no canto inferior direito, como na Central e na Gestão."""
+
+    ICON = {"ok": ("✓", "ok"), "info": ("i", "info"), "warn": ("!", "warn"), "bad": ("✕", "bad")}
+
+    def __init__(self, root):
+        self.root, self.frame, self.job = root, None, None
+
+    def show(self, text, tone="ok", duration=3500):
+        try:
+            if self.root.state() == "withdrawn":
+                return
+        except Exception:
+            pass
+        self.hide()
+        icon, colour = self.ICON.get(tone, self.ICON["ok"])
+        self.frame = ctk.CTkFrame(self.root, fg_color=("#1b1915", "#1a1a1a"), corner_radius=12,
+                                  border_width=1, border_color=("#1b1915", "#363636"))
+        ctk.CTkLabel(self.frame, text=icon, font=font(15, "bold"), text_color=C[colour], width=18).pack(side="left", padx=(16, 8), pady=12)
+        ctk.CTkLabel(self.frame, text=text, font=font(14, semi=True), text_color=("#ffffff", "#f3efe6"),
+                     wraplength=420, justify="left").pack(side="left", padx=(0, 18), pady=12)
+        self.frame.place(relx=1.0, rely=1.0, x=-24, y=-24, anchor="se")
+        self.frame.lift()
+        self.job = self.root.after(duration, self.hide)
+
+    def hide(self):
+        if self.job:
+            try: self.root.after_cancel(self.job)
+            except Exception: pass
+            self.job = None
+        if self.frame is not None:
+            try: self.frame.destroy()
+            except Exception: pass
+            self.frame = None
+
+
 class NavItem(ctk.CTkFrame):
     """Item do menu lateral, como na Central (ícone + texto, barra vermelha quando activo)."""
 
@@ -206,6 +244,10 @@ class App(ctk.CTk):
         self.sched_cfg = dict(self.cfg)
         self.scheduler_state = SchedulerState(BASE_DIR)
         self.rotation = RotationState(BASE_DIR)
+        self.pubs = PublicationLog(BASE_DIR)
+        self.last_error = {}           # (data, horário) -> última mensagem de erro
+        self.wa_open = None            # WhatsApp aberto? (verificado a cada minuto)
+        self.history_filter = "Todas"
         self.last_attempt = {}
         self.running = False
         self.worker = None
@@ -217,6 +259,7 @@ class App(ctk.CTk):
         self.recent = deque(maxlen=7)
         self.start_hidden = "--minimized" in sys.argv
         self.started_at = None
+        self.current_page = "painel"
         self.update_info = None        # versão nova encontrada
         self.update_path = None        # instalador descarregado, à espera de um momento seguro
         self.update_busy = False
@@ -239,6 +282,7 @@ class App(ctk.CTk):
         self.whatsapp = WhatsApp(log_callback=self.post_log)
 
         self.build_ui()
+        self.toaster = Toast(self)
         self.load_ui()
         self.show_page("painel")
         self.refresh()
@@ -268,6 +312,8 @@ class App(ctk.CTk):
         self.after(1200, self._apply_start_hidden)
         self.after(300, self._apply_taskbar_icon)
         self.after(60_000, self.check_updates)  # 1 minuto depois de abrir, depois a cada 6 horas
+        self.after(5_000, self.check_whatsapp)   # a cada minuto
+        self._bind_shortcuts()
 
     # ---------------------------------------------------------------- UI
     def build_ui(self):
@@ -310,6 +356,7 @@ class App(ctk.CTk):
         foot = ctk.CTkFrame(side, fg_color="transparent")
         foot.pack(side="bottom", fill="x", padx=16, pady=14)
         self.pulse_sched = self._pulse(foot, "A iniciar…")
+        self.pulse_wa = self._pulse(foot, "WhatsApp: a verificar…")
         self.pulse_next = self._pulse(foot, "Próximo: —")
         self.pulse_power = self._pulse(foot, "Energia: —")
         self.theme_var = ctk.StringVar(value={v: k for k, v in THEMES.items()}.get(self.cfg.get("theme", "dark"), "Escuro"))
@@ -320,11 +367,10 @@ class App(ctk.CTk):
         main = ctk.CTkFrame(self, fg_color=C["bg"], corner_radius=0)
         main.grid(row=0, column=2, sticky="nsew")
         self.pages = {}
-        for key in ("painel", "conteudos", "agenda", "energia", "actualizacoes"):
+        for key in ("painel", "conteudos", "agenda", "historico", "energia", "actualizacoes"):
             page = ctk.CTkScrollableFrame(main, fg_color=C["bg"], corner_radius=0,
                                           scrollbar_button_color=C["surface3"], scrollbar_button_hover_color=C["line_strong"])
             self.pages[key] = page
-        self.pages["historico"] = ctk.CTkFrame(main, fg_color=C["bg"], corner_radius=0)
 
         self._build_painel(self.pages["painel"])
         self._build_conteudos(self.pages["conteudos"])
@@ -376,7 +422,7 @@ class App(ctk.CTk):
         grid.pack(fill="x", padx=28)
         self.kpi = {}
         for col, (key, title) in enumerate([("estado", "Agendamento"), ("proximo", "Próxima publicação"),
-                                            ("aleatorios", "Aleatórios disponíveis"), ("energia", "Energia")]):
+                                            ("aleatorios", "Aleatórios disponíveis"), ("semana", "Últimos 7 dias")]):
             grid.grid_columnconfigure(col, weight=1, uniform="kpi")
             box = card(grid)
             box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 6, 0 if col == 3 else 6))
@@ -483,14 +529,88 @@ class App(ctk.CTk):
 
     # ---- Histórico ----
     def _build_historico(self, page):
-        self._page_header(page, "Histórico", "Tudo o que o programa fez. Fica também guardado em Logs\\historico.txt.", [
-            dict(text="Abrir ficheiro", command=lambda: self.open_path(LOG_FILE), icon="open"),
-            dict(text="Limpar ecrã", command=lambda: self.log.delete("1.0", "end"), kind="ghost", icon="clear"),
+        self._page_header(page, "Histórico", "Todas as publicações, com o resultado de cada uma.", [
+            dict(text="Exportar para Excel (CSV)", command=self.export_history, kind="primary"),
+            dict(text="Registo técnico", command=lambda: self.open_path(LOG_FILE)),
         ])
-        box = card(page); box.pack(fill="both", expand=True, padx=28, pady=(0, 28))
-        self.log = ctk.CTkTextbox(box, fg_color="transparent", text_color=C["text"], font=ctk.CTkFont(family="Consolas", size=13),
-                                  wrap="word", border_width=0, scrollbar_button_color=C["surface3"])
-        self.log.pack(fill="both", expand=True, padx=10, pady=10)
+        grid = ctk.CTkFrame(page, fg_color="transparent"); grid.pack(fill="x", padx=28)
+        self.hkpi = {}
+        for col, (key, title) in enumerate([("hoje", "Hoje"), ("semana", "Últimos 7 dias"),
+                                            ("taxa", "Taxa de sucesso"), ("ultima", "Última publicação")]):
+            grid.grid_columnconfigure(col, weight=1, uniform="hkpi")
+            box = card(grid); box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 6, 0 if col == 3 else 6))
+            v = label(box, "—", 24, weight="bold"); v.pack(anchor="w", padx=18, pady=(14, 0))
+            l = label(box, title, 12.5, "muted", semi=True); l.pack(anchor="w", padx=18, pady=(0, 14))
+            self.hkpi[key] = v
+
+        table = card(page); table.pack(fill="x", padx=28, pady=(16, 0))
+        head = card_header(table, "Publicações", "As 80 mais recentes. A exportação inclui todas.")
+        self.history_var = ctk.StringVar(value="Todas")
+        segmented(head, ["Todas", "Publicadas", "Problemas"], self.history_var,
+                  command=lambda _v: self.render_history()).place(relx=1.0, rely=0.0, anchor="ne")
+        self.history_rows = ctk.CTkFrame(table, fg_color="transparent")
+        self.history_rows.pack(fill="x", padx=18, pady=(0, 14))
+
+        box = card(page); box.pack(fill="x", padx=28, pady=(16, 28))
+        card_header(box, "Registo técnico", "Cada passo do programa (útil para analisar problemas).")
+        self.log = ctk.CTkTextbox(box, height=260, fg_color="transparent", text_color=C["text"],
+                                  font=ctk.CTkFont(family="Consolas", size=12), wrap="word", border_width=0,
+                                  scrollbar_button_color=C["surface3"])
+        self.log.pack(fill="x", padx=10, pady=(0, 10))
+
+    def render_history(self):
+        """Reconstrói a tabela e os números do Histórico."""
+        st = self.pubs.stats()
+        self.hkpi["hoje"].configure(text=f"{st['today_ok']}/{st['today_total']}" if st["today_total"] else "—")
+        self.hkpi["semana"].configure(text=f"{st['week_ok']}/{st['week_total']}" if st["week_total"] else "—")
+        self.hkpi["taxa"].configure(text=f"{st['rate']}%" if st["rate"] is not None else "—",
+                                    text_color=C["ok"] if (st["rate"] or 0) >= 90 else (C["warn"] if st["rate"] is not None else C["text"]))
+        last = st["last_ok"]
+        self.hkpi["ultima"].configure(text=(last["ts"][11:16] + " · " + last["ts"][8:10] + "/" + last["ts"][5:7]) if last else "—")
+
+        for child in self.history_rows.winfo_children():
+            child.destroy()
+        flt = self.history_var.get()
+        rows = self.pubs.rows(limit=400)
+        if flt == "Publicadas": rows = [r for r in rows if r.get("result") == "ok"]
+        elif flt == "Problemas": rows = [r for r in rows if r.get("result") != "ok"]
+        rows = rows[:80]
+        if not rows:
+            label(self.history_rows, "Ainda não há publicações registadas." if flt == "Todas" else "Nada para mostrar com este filtro.",
+                  13, "muted").pack(anchor="w", pady=10)
+            return
+        for r in rows:
+            line = ctk.CTkFrame(self.history_rows, fg_color="transparent")
+            line.pack(fill="x", pady=1)
+            ctk.CTkFrame(self.history_rows, fg_color=C["line"], height=1).pack(fill="x")
+            ts = r.get("ts", "")
+            label(line, f"{ts[8:10]}/{ts[5:7]}  {ts[11:16]}", 13, "muted", width=100, anchor="w").pack(side="left", pady=8)
+            holder = ctk.CTkFrame(line, fg_color="transparent", width=150, height=26); holder.pack(side="left", padx=(4, 10))
+            holder.pack_propagate(False)
+            badge(holder, r.get("kind") or r.get("slot") or "—", "info" if str(r.get("kind", "")).startswith("Fixo") else "ink").pack(side="left")
+            text_box = ctk.CTkFrame(line, fg_color="transparent"); text_box.pack(side="left", fill="x", expand=True)
+            name = r.get("file") or "—"
+            label(text_box, name if len(name) <= 70 else name[:67] + "…", 13, anchor="w").pack(anchor="w")
+            if r.get("result") != "ok" and r.get("detail"):
+                label(text_box, r["detail"][:140], 11.5, "muted", anchor="w", justify="left", wraplength=640).pack(anchor="w")
+            text, tone = RESULT_LABELS.get(r.get("result"), (r.get("result", "—"), "muted"))
+            badge(line, text, tone).pack(side="right")
+
+    def export_history(self):
+        target = BASE_DIR / "Logs" / f"publicacoes_{datetime.now():%Y%m%d_%H%M}.csv"
+        try:
+            count = self.pubs.export_csv(target)
+            self.toast(f"Histórico exportado: {count} publicações.", "ok")
+            self.log_message(f"Histórico exportado para {target}")
+            self.open_path(target)
+        except Exception as exc:
+            self.toast(f"Não foi possível exportar: {exc}", "bad")
+
+    def record(self, slot, kind, file, result, detail=""):
+        """Regista uma publicação (seguro a partir de qualquer thread)."""
+        try: self.pubs.add(slot, kind, file, result, detail)
+        except Exception: pass
+        self.ui_queue.put(("history", None))
 
     # ---- Energia ----
     def _build_energia(self, page):
@@ -578,12 +698,16 @@ class App(ctk.CTk):
         if error:
             set_badge(self.update_badge, "Sem ligação", "warn")
             self.update_text.configure(text=f"Não foi possível verificar ({error}). {when}")
-            if manual: self.log_message(f"Actualizações: não foi possível verificar ({error}).")
+            if manual:
+                self.log_message(f"Actualizações: não foi possível verificar ({error}).")
+                self.toast("Não foi possível verificar actualizações (sem Internet?).", "warn")
             return
         if not info:
             set_badge(self.update_badge, "Actualizado", "ok")
             self.update_text.configure(text=f"Tem a versão mais recente. {when}")
-            if manual: self.log_message("Actualizações: já tem a versão mais recente.")
+            if manual:
+                self.log_message("Actualizações: já tem a versão mais recente.")
+                self.toast(f"Já tem a versão mais recente (v{APP_VERSION}).")
             return
         self.update_info = info
         if path:
@@ -591,6 +715,7 @@ class App(ctk.CTk):
             set_badge(self.update_badge, f"v{info['version']} pronta", "info")
             self.update_text.configure(text=f"A versão {info['version']} foi descarregada e será instalada no próximo momento seguro. {when}")
             self.log_message(f"Actualização v{info['version']} descarregada. Será instalada quando não houver publicações próximas.")
+            self.toast(f"Versão {info['version']} descarregada. Instala sozinha no próximo momento seguro.", "info", 6000)
         else:
             set_badge(self.update_badge, f"v{info['version']} disponível", "warn")
             reason = ("A instalação automática está desligada." if not self.cfg.get("auto_update", True) else
@@ -661,6 +786,10 @@ class App(ctk.CTk):
         self.pages[key].pack(fill="both", expand=True)
         for name, item in self.nav.items():
             item.set_active(name == key)
+        self.current_page = key
+        if key == "historico":
+            try: self.render_history()
+            except Exception as exc: self.log_message(f"Erro ao mostrar o histórico: {exc}")
 
     def change_theme(self, value):
         ctk.set_appearance_mode(THEMES.get(value, "dark"))
@@ -699,6 +828,107 @@ class App(ctk.CTk):
             if small: user32.SendMessageW(hwnd, WM_SETICON, 0, small)
         except Exception:
             pass
+
+    # ---------------------------------------------------------------- Atalhos e erros
+    def _bind_shortcuts(self):
+        """Como na Central: Ctrl+S guarda, Ctrl+1…6 muda de página, F5 actualiza."""
+        order = ["painel", "conteudos", "agenda", "historico", "energia", "actualizacoes"]
+        self.bind_all("<Control-s>", lambda _e: (self.save_ui(), "break")[1])
+        self.bind_all("<Control-S>", lambda _e: (self.save_ui(), "break")[1])
+        for i, key in enumerate(order, start=1):
+            self.bind_all(f"<Control-Key-{i}>", lambda _e, k=key: (self.show_page(k), "break")[1])
+        self.bind_all("<F5>", lambda _e: (self.refresh(), self.check_whatsapp(manual=True),
+                                          self.render_history() if self.current_page == "historico" else None,
+                                          self.toast("Actualizado.", "info", 1500)))
+
+    def report_callback_exception(self, exc, val, tb):
+        """Erros inesperados na janela: ficam registados em vez de passarem em silêncio."""
+        text = "".join(traceback.format_exception(exc, val, tb))
+        register_error(text)
+        try:
+            self.log_message(f"Erro inesperado: {val} (detalhes em Logs\\erros.txt)")
+            self.toast("Ocorreu um erro inesperado. Ficou registado em Logs\\erros.txt.", "bad", 6000)
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------------- WhatsApp (verificação)
+    def check_whatsapp(self, manual=False):
+        """Verifica se o WhatsApp está aberto; perto de um horário, abre-o se estiver fechado."""
+        if not manual:
+            self.after(60_000, self.check_whatsapp)
+        if self.publishing or getattr(self, "_wa_checking", False):
+            return
+        self._wa_checking = True
+        near_slot = self.awake_needed(datetime.now())
+
+        def worker():
+            try:
+                is_open = self.whatsapp.is_open()
+                if not is_open and near_slot and self.running:
+                    ok, msg = self.whatsapp.ensure_open()
+                    self.post_log(msg)
+                    is_open = ok
+                self.ui_queue.put(("wa", is_open))
+            except Exception:
+                pass
+            finally:
+                self._wa_checking = False
+        threading.Thread(target=worker, daemon=True, name="WhatsStatusCheckWA").start()
+
+    def on_whatsapp_state(self, is_open):
+        was = self.wa_open
+        self.wa_open = is_open
+        self._set_pulse(self.pulse_wa, "WhatsApp aberto" if is_open else "WhatsApp fechado", "ok" if is_open else "bad")
+        if was is True and not is_open:
+            self.log_message("O WhatsApp foi fechado. O programa abre-o sozinho antes do próximo horário.")
+            self.toast("O WhatsApp foi fechado. Será aberto automaticamente antes do próximo horário.", "warn", 6000)
+
+    # ---------------------------------------------------------------- Alertas do dia
+    def check_missed(self, now):
+        """Horário que passou sem publicar -> regista, avisa. No fim do dia: resumo."""
+        if not self.running or not self.publishes_on(now):
+            return
+        date_text = now.strftime("%Y-%m-%d")
+        grace = timedelta(minutes=max(1, int(self.sched_cfg.get("grace_minutes", 10))))
+        enabled, last_end, ok_count = 0, None, 0
+        for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
+            if not slot.get("enabled"): continue
+            try: start = self._slot_datetime(slot, now)
+            except Exception: continue
+            enabled += 1
+            end = start + grace
+            last_end = end if last_end is None or end > last_end else last_end
+            status = self.scheduler_state.status(date_text, i)
+            if status in ("done", "unconfirmed"):
+                ok_count += status == "done"
+                continue
+            if status == "missed" or now < end or self.publishing:
+                continue
+            if self.started_at and self.started_at > end:
+                reason = "O programa não estava a funcionar a essa hora (PC desligado, suspenso ou programa fechado)."
+            else:
+                reason = self.last_error.get((date_text, i)) or "Não foi possível publicar dentro da tolerância."
+            self.scheduler_state.mark_missed(date_text, i)
+            mode = slot.get("mode")
+            kind = f"Fixo · {DAY_SHORT[now.weekday()]}" if mode == "Fixo" else "Aleatório"
+            self.record(slot.get("time"), kind, "", "missed", reason)
+            self.log_message(f"ATENÇÃO: o horário das {slot.get('time')} não foi publicado. {reason}")
+            self.notify("Horário não publicado", f"{slot.get('time')}: {reason}")
+            self.toast(f"O horário das {slot.get('time')} não foi publicado. Veja o Histórico.", "bad", 8000)
+        if enabled and last_end and now >= last_end and not self.publishing:
+            if not self.scheduler_state.flag(date_text, "summary"):
+                text = f"Hoje: {ok_count} de {enabled} status publicados."
+                self.log_message("Resumo do dia — " + text)
+                self.notify("Resumo do dia", text + (" Tudo certo." if ok_count == enabled else " Veja o Histórico."))
+
+    def toast(self, text, tone="ok", duration=3500):
+        """Mensagem no canto (só na thread principal)."""
+        try: self.toaster.show(text, tone, duration)
+        except Exception: pass
+
+    def post_toast(self, text, tone="ok", duration=4500):
+        """Mensagem no canto, a partir de qualquer thread."""
+        self.ui_queue.put(("toast", (text, tone, duration)))
 
     def notify(self, title, message):
         """Notificação do Windows junto ao relógio (seguro a partir de qualquer thread)."""
@@ -769,6 +999,10 @@ class App(ctk.CTk):
                 elif kind == "standby": self.on_standby(value)
                 elif kind == "resumed": self.on_resumed(value)
                 elif kind == "update": self.on_update_result(*value)
+                elif kind == "toast": self.toast(*value)
+                elif kind == "history":
+                    if self.pages["historico"].winfo_ismapped(): self.render_history()
+                elif kind == "wa": self.on_whatsapp_state(value)
         except queue.Empty:
             pass
 
@@ -814,10 +1048,13 @@ class App(ctk.CTk):
     def save_ui(self, quiet=False):
         try:
             self._apply_config()
-            if not quiet: self.log_message("Configuração guardada.")
+            if not quiet:
+                self.log_message("Configuração guardada.")
+                self.toast("Configuração guardada com sucesso.")
             self.refresh()
         except Exception as exc:
             self.log_message(f"Erro de configuração: {exc}")
+            self.toast(f"Não foi guardado: {exc}", "bad", 6000)
 
     def save_config_quiet(self):
         try:
@@ -868,7 +1105,9 @@ class App(ctk.CTk):
         if not path: return
         if field.startswith("fixed:"): target = self.fixed_entries[int(field.split(":")[1])]
         else: target = self.random_entry
-        target.delete(0, "end"); target.insert(0, path); self.save_ui()
+        target.delete(0, "end"); target.insert(0, path); self.save_ui(quiet=True)
+        what = (f"Vídeo de {DAY_FULL[int(field.split(':')[1])]}" if field.startswith("fixed:") else "Pasta dos aleatórios")
+        self.toast(f"{what} escolhido e guardado.")
         self.lift(); self.focus_force()
 
     @staticmethod
@@ -920,10 +1159,11 @@ class App(ctk.CTk):
         v, d = self.kpi["aleatorios"]
         v.configure(text=str(count), text_color=C["text"] if count else C["warn"])
         d.configure(text="na pasta de aleatórios" if count else "Acrescente conteúdos à pasta")
-        v, d = self.kpi["energia"]
         mode = self.sched_cfg.get("energy_mode", "always_on")
-        v.configure(text="Sempre ligado" if mode == "always_on" else "Suspender", text_color=C["text"])
-        d.configure(text="Ligado à corrente" if power.on_ac_power() else "Na bateria")
+        v, d = self.kpi["semana"]
+        st = self.pubs.stats(now)
+        v.configure(text=f"{st['week_ok']}/{st['week_total']}" if st["week_total"] else "—", text_color=C["text"])
+        d.configure(text=f"{st['rate']}% de sucesso" if st["rate"] is not None else "Ainda sem publicações registadas")
 
         # Plano de hoje + Agenda
         for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
@@ -1005,6 +1245,7 @@ class App(ctk.CTk):
         self.running = True
         self.started_at = datetime.now()
         self.log_message("Agendamento iniciado.")
+        self.toast("Agendamento iniciado.")
         self.worker = threading.Thread(target=self.scheduler_loop, daemon=True, name="WhatsStatusScheduler")
         self.worker.start()
         self.refresh()
@@ -1012,6 +1253,7 @@ class App(ctk.CTk):
     def stop_scheduler(self):
         self.running = False
         self.log_message("Agendamento parado.")
+        self.toast("Agendamento parado. Nada será publicado até o voltar a iniciar.", "warn")
         self.refresh()
 
     def scheduler_loop(self):
@@ -1042,21 +1284,25 @@ class App(ctk.CTk):
         retry = int(cfg.get("retry_minutes", 2))
         try:
             self.post_log(f"Horário {slot.get('time')} atingido. Modo: {mode}.")
-            rot_idx, fixed_label = None, ""
+            rot_idx, fixed_label, kind_label = None, "", "Aleatório"
             if mode == "Fixo":
                 selected, fixed_label, rot_idx = self.rotation.pick(cfg, date_text)
                 if selected is None:
+                    self.last_error[(date_text, index)] = fixed_label
                     self.post_log(f"ERRO: {fixed_label}. Nova tentativa em {retry} min (dentro da tolerância).")
                     return
                 self.post_log(f"Fixo do dia: vídeo de {fixed_label}.")
+                kind_label = f"Fixo · {fixed_label}"
             else:
                 available = available_media(resolve_path(BASE_DIR, cfg.get("random_folder", "")), all_fixed_paths(cfg))
                 if not available:
+                    self.last_error[(date_text, index)] = "Não havia aleatórios disponíveis na pasta."
                     self.post_log(f"Aleatório: não existem ficheiros disponíveis. Nova tentativa em {retry} min (dentro da tolerância).")
                     return
                 selected = random.choice(available)
 
             if not self._prepare_screen():
+                self.last_error[(date_text, index)] = "O ecrã do Windows estava bloqueado (PIN)."
                 self.notify("Ecrã bloqueado", f"Horário {slot.get('time')}: o Windows pede o PIN. Nova tentativa em {retry} min.")
                 self.post_log("ERRO: o ecrã do Windows está bloqueado (pede PIN/palavra-passe). "
                               f"Nova tentativa em {retry} min. Veja Definições > Contas > Opções de início de sessão.")
@@ -1071,15 +1317,19 @@ class App(ctk.CTk):
                     self.notify("Publicação por confirmar", f"Horário {slot.get('time')}: verifique o Status no WhatsApp.")
                     self.scheduler_state.mark_unconfirmed(date_text, index)
                     self.rotation.confirm(date_text, rot_idx)  # provavelmente saiu: não repetir o mesmo vídeo
+                    self.record(slot.get("time"), kind_label, selected, "unconfirmed", message)
                     self.post_log("ATENÇÃO: 'Send' foi clicado mas a publicação não foi confirmada. "
                                   "Este horário NÃO será repetido hoje. Verifique o Status no WhatsApp.")
                 else:
+                    self.last_error[(date_text, index)] = message
                     self.post_log(f"Falhou antes do envio. Nova tentativa em {retry} min (dentro da tolerância).")
                     self.notify("Falha ao publicar", f"Horário {slot.get('time')}: {message} Nova tentativa em {retry} min.")
                 return
 
             self.scheduler_state.mark_done(date_text, index)
             self.rotation.confirm(date_text, rot_idx)
+            self.record(slot.get("time"), kind_label, selected, "ok")
+            self.post_toast(f"Status das {slot.get('time')} publicado: {selected.name}")
             self.notify("Status publicado", f"{slot.get('time')} · {mode}{' · ' + fixed_label if fixed_label else ''}: {selected.name}")
             if mode == "Aleatório":
                 try:
@@ -1096,31 +1346,42 @@ class App(ctk.CTk):
     # ---------------------------------------------------------------- Publicação manual
     def _can_publish_manually(self, allow_running=False):
         if self.running and not allow_running:
-            self.log_message("Pare o agendamento antes de publicar manualmente (botão no Painel)."); return False
+            self.log_message("Pare o agendamento antes de publicar manualmente (botão no Painel).")
+            self.toast("Pare o agendamento antes de publicar manualmente.", "warn"); return False
         if self.publishing:
-            self.log_message("Já existe uma publicação em curso. Aguarde."); return False
+            self.log_message("Já existe uma publicação em curso. Aguarde.")
+            self.toast("Já existe uma publicação em curso. Aguarde.", "warn"); return False
         return True
 
-    def publish_fixed_now(self, allow_running=False):
+    def publish_fixed_now(self, allow_running=False, kind=None):
         if not self._can_publish_manually(allow_running): return
         self.save_config_quiet()
         selected, fixed_label, _idx = self.rotation.pick(self.cfg, datetime.now().date())
         if selected is None:
-            self.log_message(f"Não foi possível publicar o fixo: {fixed_label}."); return
+            self.log_message(f"Não foi possível publicar o fixo: {fixed_label}.")
+            self.toast(f"Não foi possível publicar: {fixed_label}.", "bad", 6000); return
         self.log_message(f"Publicação manual do fixo de hoje ({fixed_label}): {selected.name}.")
+        self.toast(f"A publicar o fixo de hoje ({fixed_label})…", "info")
         self.publishing = True
-        threading.Thread(target=self.manual_fixed_worker, args=(selected,), daemon=True).start()
+        kind = kind or f"Fixo · {fixed_label} (manual)"
+        threading.Thread(target=self.manual_fixed_worker, args=(selected, kind), daemon=True).start()
 
-    def manual_fixed_worker(self, selected):
+    def manual_fixed_worker(self, selected, kind="Fixo (manual)"):
         try:
             if not self._prepare_screen():
                 self.post_log("ERRO: o ecrã do Windows está bloqueado. Não foi possível publicar.")
+                self.record("Manual", kind, selected, "failed", "Ecrã do Windows bloqueado.")
+                self.post_toast("Ecrã bloqueado: o Windows pede o PIN.", "bad")
                 self.notify("Ecrã bloqueado", "O Windows pede o PIN. Não foi possível publicar."); return
             ok, message = self.whatsapp.publicar_status(selected); self.post_log(message)
             if ok:
                 self.post_log("Publicação fixa confirmada. O ficheiro continua disponível.")
+                self.record("Manual", kind, selected, "ok")
+                self.post_toast(f"Status publicado: {selected.name}")
                 self.notify("Status publicado", f"Fixo: {selected.name}")
             else:
+                self.record("Manual", kind, selected, "unconfirmed" if self.whatsapp.send_clicked else "failed", message)
+                self.post_toast(f"Falha ao publicar: {message}", "bad", 7000)
                 self.notify("Falha ao publicar", str(message))
         except Exception as exc:
             self.post_log(f"Erro na publicação manual: {exc}")
@@ -1131,8 +1392,11 @@ class App(ctk.CTk):
         if not self._can_publish_manually(): return
         available = available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()),
                                     [e.get().strip() for e in self.fixed_entries])
-        if not available: self.log_message("Não existem aleatórios disponíveis."); return
+        if not available:
+            self.log_message("Não existem aleatórios disponíveis.")
+            self.toast("Não há aleatórios disponíveis. Acrescente ficheiros à pasta.", "warn"); return
         selected = random.choice(available); self.log_message(f"Publicação manual aleatória: {selected.name}")
+        self.toast(f"A publicar um aleatório: {selected.name}…", "info")
         published = self._published_folder({"published_folder": self.published_entry.get().strip()})
         self.publishing = True
         threading.Thread(target=self.manual_worker, args=(selected, published), daemon=True).start()
@@ -1146,7 +1410,11 @@ class App(ctk.CTk):
             if not ok:
                 if self.whatsapp.send_clicked:
                     self.post_log("ATENÇÃO: 'Send' foi clicado mas sem confirmação. O ficheiro NÃO foi movido; verifique o Status.")
+                self.record("Manual", "Aleatório (manual)", selected, "unconfirmed" if self.whatsapp.send_clicked else "failed", message)
+                self.post_toast(f"Falha ao publicar: {message}", "bad", 7000)
                 return
+            self.record("Manual", "Aleatório (manual)", selected, "ok")
+            self.post_toast(f"Status publicado: {selected.name}")
             self.notify("Status publicado", f"Aleatório: {selected.name}")
             try:
                 destination = move_to_published(selected, published)
@@ -1233,7 +1501,7 @@ class App(ctk.CTk):
                 self.notify("Teste falhou", msg)
             else:
                 self.log_message("TESTE: hora da publicação de teste.")
-                self.publish_fixed_now(allow_running=True)
+                self.publish_fixed_now(allow_running=True, kind="Teste")
 
         # Voltar a suspender (só no modo suspender e acordar)
         if self.woken_at is not None:
@@ -1272,28 +1540,19 @@ class App(ctk.CTk):
     def test_wake(self):
         self.test_wake_at = (datetime.now() + timedelta(minutes=2)).replace(microsecond=0)
         self.log_message(f"TESTE: suspenda agora o PC. Deve acordar sozinho às {self.test_wake_at:%H:%M:%S}.")
-        messagebox.showinfo(
-            "Teste activado",
-            f"Suspenda agora o PC (Iniciar > Energia > Suspender).\n\n"
-            f"Ele deve acordar sozinho às {self.test_wake_at:%H:%M:%S}. O resultado fica no Histórico.",
-        )
+        self.toast(f"Teste activado: suspenda agora o PC. Deve acordar sozinho às {self.test_wake_at:%H:%M:%S}.", "info", 9000)
 
     def test_publish(self):
         if self.publishing:
             self.log_message("Já existe uma publicação em curso. Aguarde."); return
         self.save_config_quiet()
         if self.rotation.pick(self.cfg, datetime.now().date())[0] is None:
-            self.log_message("TESTE: escolha primeiro os vídeos fixos em Conteúdos."); return
+            self.log_message("TESTE: escolha primeiro o vídeo de hoje em Conteúdos.")
+            self.toast("Escolha primeiro o vídeo de hoje em Conteúdos.", "warn"); return
         self.test_publish_at = (datetime.now() + timedelta(minutes=3)).replace(microsecond=0)
         self.log_message(f"TESTE: publicação do conteúdo fixo marcada para as {self.test_publish_at:%H:%M:%S}.")
-        messagebox.showinfo(
-            "Teste activado",
-            f"A publicação de teste vai acontecer às {self.test_publish_at:%H:%M:%S}.\n\n"
-            "• Deixe o portátil ligado à corrente.\n"
-            "• Pode fechar a tampa.\n"
-            "• NÃO use Iniciar > Energia > Suspender.\n\n"
-            "Quando terminar aparece uma notificação junto ao relógio e o resultado fica no Histórico.",
-        )
+        self.toast(f"Teste activado: publica às {self.test_publish_at:%H:%M:%S}. Pode fechar a tampa — não use Suspender.",
+                   "info", 9000)
 
     def configure_windows(self):
         mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
@@ -1317,6 +1576,8 @@ class App(ctk.CTk):
                     self.post_log(f"Ignorado (precisa de administrador, não é obrigatório): {description}")
             self.post_log("Concluído." if not failed_required else
                           "Algumas definições falharam. Mande uma fotografia do Histórico para análise.")
+            self.post_toast("Windows configurado." if not failed_required else
+                            "Algumas definições falharam (veja o Histórico).", "ok" if not failed_required else "warn")
             self.post_log("Confirme em Definições > Contas > Opções de início de sessão que "
                           "«Se tiver saído, quando deverá o Windows pedir que inicie a sessão novamente?» está em «Nunca».")
         threading.Thread(target=worker, daemon=True).start()
@@ -1374,6 +1635,8 @@ class App(ctk.CTk):
         if self.tick_count % 4 == 0:  # a cada 2 s
             try: self.refresh()
             except Exception: pass
+            try: self.check_missed(datetime.now())
+            except Exception as exc: register_error(f"check_missed: {exc}")
         try: self.tray.set_scheduler_state(self.running)
         except Exception: pass
         self.after(500, self.tick)
