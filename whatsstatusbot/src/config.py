@@ -7,6 +7,11 @@ CONFIG_FILE = BASE_DIR / "config.json"
 
 DEFAULT_CONFIG = {
     "fixed_file": "",
+    # Rotação dos vídeos fixos: até 6, um por dia. Ao sábado publica saturday_file (se houver).
+    "fixed_files": ["", "", "", "", "", ""],
+    "saturday_file": "",
+    # Dias em que se publica (0 = segunda ... 6 = domingo). Por defeito: segunda a sábado.
+    "publish_days": [0, 1, 2, 3, 4, 5],
     "random_folder": "Conteudos/Aleatorios",
     "published_folder": "Publicados",
     "slots": [

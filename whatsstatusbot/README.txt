@@ -1,4 +1,13 @@
-WhatsStatusBot v1.9.6 — Well Done | Fixo + Aleatório
+WhatsStatusBot v1.9.8 — Well Done | Fixo (rotação) + Aleatório
+
+NOVO NA v1.9.8
+- Vídeos fixos em ROTAÇÃO: até 6 vídeos (Conteúdos). O horário «Fixo» publica um por dia,
+  pela ordem, e recomeça. Se um dia falhar, no dia seguinte sai o que ficou por publicar.
+- Vídeo de SÁBADO: ao sábado publica esse vídeo em vez da rotação.
+- DIAS DE PUBLICAÇÃO (Agenda): por defeito segunda a sábado; ao domingo não se publica nada.
+- Conteúdos mostra os próximos 7 dias (qual vídeo sai em cada dia).
+- O Painel mostra qual é o vídeo fixo de hoje.
+
 
 NOVO NA v1.9.6
 - Ícone próprio: logótipo Well Done com um balão verde de mensagem (no .exe, na barra de tarefas,

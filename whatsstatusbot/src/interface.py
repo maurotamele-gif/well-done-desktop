@@ -17,6 +17,7 @@ from src.config import load_config, save_config
 from src.detector import list_media
 from src.logger import LOG_FILE, register
 from src.paths import ASSETS_DIR, BASE_DIR
+from src.rotation import MAX_VIDEOS, RotationState, all_fixed_paths
 from src.scheduler import SchedulerState
 from src.theme import C, ICONS, TONES, font, icon_font
 from src.tray import TrayIcon
@@ -24,9 +25,11 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.9.7"
+APP_VERSION = "1.9.8"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
+WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+DEFAULT_PUBLISH_DAYS = [0, 1, 2, 3, 4, 5]  # segunda a sábado
 ENERGY_MODES = {"Sempre ligado": "always_on", "Suspender e acordar": "sleep_wake"}
 
 ctk.set_default_color_theme("blue")
@@ -39,16 +42,18 @@ def parse_hhmm(value):
     return parsed.hour, parsed.minute
 
 
-def available_media(random_folder, fixed_file):
-    """Ficheiros aleatórios disponíveis, excluindo o ficheiro fixo."""
+def available_media(random_folder, fixed_files):
+    """Ficheiros aleatórios disponíveis, excluindo os vídeos fixos (rotação e sábado)."""
     files = list_media(random_folder)
-    fixed = str(fixed_file or "").strip()
-    if fixed:
-        try:
-            fixed_resolved = Path(fixed).resolve()
-            files = [p for p in files if p.resolve() != fixed_resolved]
-        except Exception:
-            pass
+    if isinstance(fixed_files, (str, Path)):
+        fixed_files = [fixed_files]
+    excluded = set()
+    for value in fixed_files or []:
+        if str(value or "").strip():
+            try: excluded.add(Path(str(value).strip()).resolve())
+            except Exception: pass
+    if excluded:
+        files = [p for p in files if p.resolve() not in excluded]
     return files
 
 
@@ -200,6 +205,7 @@ class App(ctk.CTk):
 
         self.sched_cfg = dict(self.cfg)
         self.scheduler_state = SchedulerState(BASE_DIR)
+        self.rotation = RotationState(BASE_DIR)
         self.last_attempt = {}
         self.running = False
         self.worker = None
@@ -396,14 +402,35 @@ class App(ctk.CTk):
 
     # ---- Conteúdos ----
     def _build_conteudos(self, page):
-        self._page_header(page, "Conteúdos", "Ficheiro fixo (repete todos os dias) e pasta de aleatórios (cada um é publicado uma vez).", [
+        self._page_header(page, "Conteúdos", "Vídeos fixos em rotação (um por dia) e pasta de aleatórios (cada um é publicado uma vez).", [
             dict(text="Guardar", command=self.save_ui, kind="primary", icon="save"),
         ])
         c1 = card(page); c1.pack(fill="x", padx=28)
-        card_header(c1, "Conteúdo fixo", "Imagem ou vídeo publicado nos horários «Fixo». Não é movido depois de publicar.")
-        r = ctk.CTkFrame(c1, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 16))
-        self.fixed_entry = entry(r); self.fixed_entry.pack(side="left", fill="x", expand=True)
-        button(r, "Escolher", self.choose_fixed, width=110).pack(side="left", padx=(8, 0))
+        card_header(c1, "Vídeos fixos — rotação",
+                    f"Até {MAX_VIDEOS} vídeos para os horários «Fixo». Sai um por dia, pela ordem, e depois recomeça. "
+                    "Se um dia não publicar, no dia seguinte sai o que ficou por publicar. Os ficheiros não são movidos.")
+        self.fixed_entries = []
+        for i in range(MAX_VIDEOS):
+            r = ctk.CTkFrame(c1, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 6))
+            label(r, str(i + 1), 15, weight="bold", width=26).pack(side="left")
+            e = entry(r, placeholder_text="(vazio)"); e.pack(side="left", fill="x", expand=True, padx=(6, 0))
+            button(r, "Escolher", lambda i=i: self.choose_fixed(i), width=110).pack(side="left", padx=(8, 0))
+            button(r, "Limpar", lambda e=e: (e.delete(0, "end"), self.save_ui()), kind="ghost", width=80).pack(side="left", padx=(4, 0))
+            self.fixed_entries.append(e)
+        r = ctk.CTkFrame(c1, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(8, 6))
+        label(r, "Sáb", 13, "ink_strong", weight="bold", width=26).pack(side="left")
+        self.saturday_entry = entry(r, placeholder_text="Vídeo específico de sábado (opcional)")
+        self.saturday_entry.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        button(r, "Escolher", self.choose_saturday, width=110).pack(side="left", padx=(8, 0))
+        button(r, "Limpar", lambda: (self.saturday_entry.delete(0, "end"), self.save_ui()), kind="ghost", width=80).pack(side="left", padx=(4, 0))
+        label(c1, "Ao sábado publica este vídeo em vez da rotação (a rotação continua no dia seguinte de publicação).", 12, "muted").pack(anchor="w", padx=18 + 32)
+        self.week_box = ctk.CTkFrame(c1, fg_color="transparent")
+        self.week_box.pack(fill="x", padx=18, pady=(10, 16))
+        label(self.week_box, "Próximos dias:", 12.5, "muted", semi=True).pack(side="left", padx=(0, 6))
+        self.week_badges = []
+        for _ in range(7):
+            b = badge(self.week_box, "—", "muted"); b.pack(side="left", padx=3)
+            self.week_badges.append(b)
 
         c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 0))
         card_header(c2, "Conteúdos aleatórios", "Nos horários «Aleatório» escolhe um ficheiro desta pasta e, depois de confirmado, move-o para Publicados.")
@@ -439,6 +466,18 @@ class App(ctk.CTk):
             segmented(row, ["Fixo", "Aleatório"], md, width=190).pack(side="left")
             b = badge(row, "—", "muted"); b.pack(side="right")
             self.enabled_vars.append(en); self.time_vars.append(tm); self.mode_vars.append(md); self.agenda_badges.append(b)
+
+        cd = card(page); cd.pack(fill="x", padx=28, pady=(16, 0))
+        card_header(cd, "Dias de publicação", "Nos dias desligados não se publica nada (nem fixo nem aleatório) e a rotação não avança.")
+        row = ctk.CTkFrame(cd, fg_color="transparent"); row.pack(fill="x", padx=18, pady=(0, 16))
+        days = self.cfg.get("publish_days", DEFAULT_PUBLISH_DAYS)
+        self.day_vars = []
+        for i, name in enumerate(WEEKDAY_NAMES):
+            var = ctk.BooleanVar(value=i in days)
+            ctk.CTkCheckBox(row, text=name, variable=var, command=self.save_ui, width=70, checkbox_width=20, checkbox_height=20,
+                            corner_radius=6, fg_color=C["ink"], hover_color=C["ink_strong"], border_color=C["line_strong"],
+                            text_color=C["text"], font=font(13, semi=True)).pack(side="left", padx=(0, 10))
+            self.day_vars.append(var)
 
         c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 28))
         card_header(c2, "Arranque")
@@ -595,7 +634,12 @@ class App(ctk.CTk):
             self.log_message(msg)
 
     def load_ui(self):
-        self.fixed_entry.insert(0, self.cfg.get("fixed_file", ""))
+        files = list(self.cfg.get("fixed_files") or [])
+        if not any(str(f or "").strip() for f in files) and str(self.cfg.get("fixed_file") or "").strip():
+            files = [self.cfg["fixed_file"]]  # versões anteriores: um só ficheiro fixo
+        for i, e in enumerate(self.fixed_entries):
+            if i < len(files) and str(files[i] or "").strip(): e.insert(0, str(files[i]))
+        if str(self.cfg.get("saturday_file") or "").strip(): self.saturday_entry.insert(0, self.cfg["saturday_file"])
         self.random_entry.insert(0, existing_or_default(self.cfg.get("random_folder"), "Conteudos/Aleatorios"))
         self.published_entry.insert(0, existing_or_default(self.cfg.get("published_folder"), "Publicados"))
         slots = self.cfg.get("slots", [])
@@ -656,7 +700,10 @@ class App(ctk.CTk):
         data = dict(self.cfg)
         energy_mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
         data.update({
-            "fixed_file": self.fixed_entry.get().strip(),
+            "publish_days": [i for i, v in enumerate(self.day_vars) if v.get()],
+            "fixed_files": [e.get().strip() for e in self.fixed_entries],
+            "saturday_file": self.saturday_entry.get().strip(),
+            "fixed_file": next((e.get().strip() for e in self.fixed_entries if e.get().strip()), ""),
             "random_folder": relative_to_base(self.random_entry.get().strip()),
             "published_folder": relative_to_base(self.published_entry.get().strip()),
             "slots": slots,
@@ -720,8 +767,11 @@ class App(ctk.CTk):
         if kind == "file": dialogs.ask_file(self, title, callback)
         else: dialogs.ask_folder(self, title, callback)
 
-    def choose_fixed(self):
-        self._open_dialog("file", "fixed", "Seleccione o conteúdo fixo")
+    def choose_fixed(self, index=0):
+        self._open_dialog("file", f"fixed:{index}", f"Seleccione o vídeo fixo {index + 1}")
+
+    def choose_saturday(self):
+        self._open_dialog("file", "saturday", "Seleccione o vídeo de sábado")
 
     def choose_random_folder(self):
         self._open_dialog("folder", "random", "Seleccione a pasta dos conteúdos aleatórios")
@@ -732,7 +782,9 @@ class App(ctk.CTk):
             self.log_message(f"Erro na janela de escolha: {error}. Escreva o caminho no campo e clique em Guardar.")
             return
         if not path: return
-        target = self.fixed_entry if field == "fixed" else self.random_entry
+        if field.startswith("fixed:"): target = self.fixed_entries[int(field.split(":")[1])]
+        elif field == "saturday": target = self.saturday_entry
+        else: target = self.random_entry
         target.delete(0, "end"); target.insert(0, path); self.save_ui()
         self.lift(); self.focus_force()
 
@@ -746,6 +798,7 @@ class App(ctk.CTk):
     def slot_status(self, index, slot, now):
         """(texto, tom) do estado de um horário hoje."""
         if not slot.get("enabled"): return "Desactivado", "muted"
+        if not self.publishes_on(now): return f"Sem publicação ({WEEKDAY_NAMES[now.weekday()]})", "muted"
         date_text = now.strftime("%Y-%m-%d")
         state = self.scheduler_state.data.get(self.scheduler_state.key(date_text, index))
         if state == "done": return "Publicado", "ok"
@@ -758,7 +811,15 @@ class App(ctk.CTk):
 
     def refresh(self):
         now = datetime.now()
-        count = len(available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), self.fixed_entry.get().strip()))
+        ui_fixed = [e.get().strip() for e in self.fixed_entries] + [self.saturday_entry.get().strip()]
+        count = len(available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), ui_fixed))
+        try:
+            for b, (tag, what) in zip(self.week_badges, self.rotation.preview(self.sched_cfg, now.date(), publish_days=self.sched_cfg.get("publish_days", DEFAULT_PUBLISH_DAYS))):
+                short = "—" if what in ("—", "Sem publicação") else what.replace("Vídeo ", "V")
+                set_badge(b, f"{tag} · {short}", "ink" if what == "Sábado" else ("muted" if short == "—" else "info"))
+        except Exception:
+            pass
+        today_fixed = self.rotation.pick(self.sched_cfg, now.date())[1]
         set_badge(self.random_count, f"{count} disponíveis", "ok" if count else "warn")
 
         # KPI
@@ -770,7 +831,9 @@ class App(ctk.CTk):
         if nxt:
             when, mode = nxt
             v.configure(text=when.strftime("%H:%M"))
-            d.configure(text=f"{'Hoje' if when.date() == now.date() else 'Amanhã'} · {mode}")
+            delta = (when.date() - now.date()).days
+            day_txt = "Hoje" if delta == 0 else ("Amanhã" if delta == 1 else f"{WEEKDAY_NAMES[when.weekday()]} {when.day:02d}")
+            d.configure(text=f"{day_txt} · {mode}")
         else:
             v.configure(text="—"); d.configure(text="Nenhum horário activo" if self.running else "Agendamento parado")
         v, d = self.kpi["aleatorios"]
@@ -785,7 +848,9 @@ class App(ctk.CTk):
         for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
             t, m, s = self.plan_rows[i]
             t.configure(text=slot.get("time", "--:--"), text_color=C["text"] if slot.get("enabled") else C["faint"])
-            set_badge(m, slot.get("mode", "—"), "info" if slot.get("mode") == "Fixo" else "ink")
+            is_fixed = slot.get("mode") == "Fixo"
+            set_badge(m, f"Fixo · {today_fixed}" if is_fixed and not today_fixed.startswith(("nenhum", "o vídeo")) else slot.get("mode", "—"),
+                      "info" if is_fixed else "ink")
             text, tone = self.slot_status(i, slot, now)
             set_badge(s, text, tone)
             set_badge(self.agenda_badges[i], text, tone)
@@ -806,21 +871,29 @@ class App(ctk.CTk):
 
     def next_publication(self, now):
         if not self.running: return None
-        today = now.strftime("%Y-%m-%d"); best = None
-        for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
-            if not slot.get("enabled"): continue
-            try:
-                candidate = self._slot_datetime(slot, now)
-                finished = self.scheduler_state.finished(today, i)
-                pending_now = self._in_window(slot, now) and not finished
-                if finished or (candidate <= now and not pending_now):
-                    candidate += timedelta(days=1)
-                if best is None or candidate < best[0]: best = (candidate, slot.get("mode"))
-            except Exception:
-                pass
-        return best
+        for offset in range(8):
+            day = now + timedelta(days=offset)
+            if not self.publishes_on(day): continue
+            date_text = day.strftime("%Y-%m-%d"); best = None
+            for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
+                if not slot.get("enabled"): continue
+                try:
+                    candidate = self._slot_datetime(slot, day)
+                    if offset == 0:
+                        finished = self.scheduler_state.finished(date_text, i)
+                        pending_now = self._in_window(slot, now) and not finished
+                        if finished or (candidate <= now and not pending_now): continue
+                    if best is None or candidate < best[0]: best = (candidate, slot.get("mode"))
+                except Exception:
+                    pass
+            if best: return best
+        return None
 
     # ---------------------------------------------------------------- Agendador
+    def publishes_on(self, day):
+        days = self.sched_cfg.get("publish_days", DEFAULT_PUBLISH_DAYS)
+        return day.weekday() in days
+
     def _slot_datetime(self, slot, day):
         h, m = parse_hhmm(slot.get("time"))
         return day.replace(hour=h, minute=m, second=0, microsecond=0)
@@ -833,6 +906,7 @@ class App(ctk.CTk):
 
     def slot_due(self, index, slot, now, date_text):
         if not slot.get("enabled"): return False
+        if not self.publishes_on(now): return False
         if not self._in_window(slot, now): return False
         if self.scheduler_state.finished(date_text, index): return False
         last = self.last_attempt.get((date_text, index))
@@ -887,13 +961,15 @@ class App(ctk.CTk):
         retry = int(cfg.get("retry_minutes", 2))
         try:
             self.post_log(f"Horário {slot.get('time')} atingido. Modo: {mode}.")
+            rot_idx, fixed_label = None, ""
             if mode == "Fixo":
-                selected = Path(str(cfg.get("fixed_file", "")).strip())
-                if not str(cfg.get("fixed_file", "")).strip() or not selected.exists():
-                    self.post_log(f"ERRO: ficheiro fixo não encontrado. Nova tentativa em {retry} min (dentro da tolerância).")
+                selected, fixed_label, rot_idx = self.rotation.pick(cfg, date_text)
+                if selected is None:
+                    self.post_log(f"ERRO: {fixed_label}. Nova tentativa em {retry} min (dentro da tolerância).")
                     return
+                self.post_log(f"Fixo do dia: {fixed_label}.")
             else:
-                available = available_media(resolve_path(BASE_DIR, cfg.get("random_folder", "")), cfg.get("fixed_file", ""))
+                available = available_media(resolve_path(BASE_DIR, cfg.get("random_folder", "")), all_fixed_paths(cfg))
                 if not available:
                     self.post_log(f"Aleatório: não existem ficheiros disponíveis. Nova tentativa em {retry} min (dentro da tolerância).")
                     return
@@ -913,6 +989,7 @@ class App(ctk.CTk):
                 if self.whatsapp.send_clicked:
                     self.notify("Publicação por confirmar", f"Horário {slot.get('time')}: verifique o Status no WhatsApp.")
                     self.scheduler_state.mark_unconfirmed(date_text, index)
+                    self.rotation.confirm(date_text, rot_idx)  # provavelmente saiu: não repetir o mesmo vídeo
                     self.post_log("ATENÇÃO: 'Send' foi clicado mas a publicação não foi confirmada. "
                                   "Este horário NÃO será repetido hoje. Verifique o Status no WhatsApp.")
                 else:
@@ -921,7 +998,8 @@ class App(ctk.CTk):
                 return
 
             self.scheduler_state.mark_done(date_text, index)
-            self.notify("Status publicado", f"{slot.get('time')} · {mode}: {selected.name}")
+            self.rotation.confirm(date_text, rot_idx)
+            self.notify("Status publicado", f"{slot.get('time')} · {mode}{' · ' + fixed_label if fixed_label else ''}: {selected.name}")
             if mode == "Aleatório":
                 try:
                     destination = move_to_published(selected, self._published_folder(cfg))
@@ -929,7 +1007,7 @@ class App(ctk.CTk):
                 except Exception as exc:
                     self.post_log(f"Publicação confirmada, mas erro ao mover: {exc}")
             else:
-                self.post_log("Publicação fixa confirmada. O ficheiro permanece disponível para o próximo dia.")
+                self.post_log(f"Publicação fixa confirmada ({fixed_label}). Amanhã sai o vídeo seguinte da rotação.")
             self.post_refresh()
         finally:
             self.publishing = False
@@ -944,10 +1022,11 @@ class App(ctk.CTk):
 
     def publish_fixed_now(self, allow_running=False):
         if not self._can_publish_manually(allow_running): return
-        selected = Path(self.fixed_entry.get().strip())
-        if not self.fixed_entry.get().strip() or not selected.exists():
-            self.log_message("Não existe um ficheiro fixo válido. Escolha-o em Conteúdos."); return
-        self.log_message(f"Publicação manual fixa: {selected.name}")
+        self.save_config_quiet()
+        selected, fixed_label, _idx = self.rotation.pick(self.cfg, datetime.now().date())
+        if selected is None:
+            self.log_message(f"Não foi possível publicar o fixo: {fixed_label}."); return
+        self.log_message(f"Publicação manual do fixo de hoje ({fixed_label}): {selected.name}. A rotação não avança.")
         self.publishing = True
         threading.Thread(target=self.manual_fixed_worker, args=(selected,), daemon=True).start()
 
@@ -969,7 +1048,8 @@ class App(ctk.CTk):
 
     def publish_random_now(self):
         if not self._can_publish_manually(): return
-        available = available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), self.fixed_entry.get().strip())
+        available = available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()),
+                                    [e.get().strip() for e in self.fixed_entries] + [self.saturday_entry.get().strip()])
         if not available: self.log_message("Não existem aleatórios disponíveis."); return
         selected = random.choice(available); self.log_message(f"Publicação manual aleatória: {selected.name}")
         published = self._published_folder({"published_folder": self.published_entry.get().strip()})
@@ -1003,8 +1083,9 @@ class App(ctk.CTk):
         cfg = self.sched_cfg
         lead = timedelta(minutes=max(1, int(cfg.get("wake_lead_minutes", 3))))
         best = None
-        for offset in (0, 1):
+        for offset in range(8):
             day = now + timedelta(days=offset)
+            if not self.publishes_on(day): continue
             date_text = day.strftime("%Y-%m-%d")
             for i, slot in enumerate(cfg.get("slots", [])[:3]):
                 if not slot.get("enabled"): continue
@@ -1023,7 +1104,7 @@ class App(ctk.CTk):
         grace = timedelta(minutes=max(1, int(cfg.get("grace_minutes", 10))))
         # Publicação de teste marcada (funciona mesmo com o agendamento parado)
         if self.test_publish_at is not None and self.test_publish_at - lead <= now: return True
-        if not self.running: return False
+        if not self.running or not self.publishes_on(now): return False
         date_text = now.strftime("%Y-%m-%d")
         for i, slot in enumerate(cfg.get("slots", [])[:3]):
             if not slot.get("enabled"): continue
@@ -1119,8 +1200,9 @@ class App(ctk.CTk):
     def test_publish(self):
         if self.publishing:
             self.log_message("Já existe uma publicação em curso. Aguarde."); return
-        if not self.fixed_entry.get().strip() or not Path(self.fixed_entry.get().strip()).exists():
-            self.log_message("TESTE: escolha primeiro o conteúdo fixo em Conteúdos."); return
+        self.save_config_quiet()
+        if self.rotation.pick(self.cfg, datetime.now().date())[0] is None:
+            self.log_message("TESTE: escolha primeiro os vídeos fixos em Conteúdos."); return
         self.test_publish_at = (datetime.now() + timedelta(minutes=3)).replace(microsecond=0)
         self.log_message(f"TESTE: publicação do conteúdo fixo marcada para as {self.test_publish_at:%H:%M:%S}.")
         messagebox.showinfo(

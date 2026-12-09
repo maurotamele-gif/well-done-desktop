@@ -1,5 +1,22 @@
 {
     "fixed_file": "",
+    "fixed_files": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+    ],
+    "saturday_file": "",
+    "publish_days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+    ],
     "random_folder": "Conteudos/Aleatorios",
     "published_folder": "Publicados",
     "slots": [
