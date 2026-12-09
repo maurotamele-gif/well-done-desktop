@@ -14,7 +14,7 @@ from tkinter import messagebox
 
 from src import dialogs, gestao, power, theme, updater
 from src.config import load_config, save_config
-from src.detector import list_media
+from src.detector import item_files, item_label, list_items, list_media
 from src.history import RESULT_LABELS, PublicationLog
 import traceback
 from src.logger import LOG_FILE, register, register_error
@@ -27,7 +27,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.13.0"
+APP_VERSION = "1.14.0"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -46,7 +46,7 @@ def parse_hhmm(value):
 
 def available_media(random_folder, fixed_files):
     """Ficheiros aleatórios disponíveis, excluindo os vídeos fixos (rotação e sábado)."""
-    files = list_media(random_folder)
+    files = list_items(random_folder)  # ficheiros soltos + subpastas (grupos que saem juntos)
     if isinstance(fixed_files, (str, Path)):
         fixed_files = [fixed_files]
     excluded = set()
@@ -487,11 +487,15 @@ class App(ctk.CTk):
             self.fixed_entries.append(e); self.fixed_day_badges.append(b)
 
         c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 0))
-        card_header(c2, "Conteúdos aleatórios", "Nos horários «Aleatório» escolhe um ficheiro desta pasta e, depois de confirmado, move-o para Publicados.")
+        card_header(c2, "Conteúdos aleatórios",
+                    "Nos horários «Aleatório» escolhe um ficheiro desta pasta e, depois de confirmado, move-o para Publicados. "
+                    "Fotos que devem sair JUNTAS (ex.: um par): ponha-as numa subpasta dentro desta pasta — saem na mesma "
+                    "publicação, pela ordem do nome, e a subpasta inteira passa para Publicados.")
         r = ctk.CTkFrame(c2, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 8))
         self.random_entry = entry(r); self.random_entry.pack(side="left", fill="x", expand=True)
         button(r, "Escolher", self.choose_random_folder, width=110).pack(side="left", padx=(8, 0))
         button(r, "Abrir pasta", lambda: self.open_path(self.random_entry.get()), width=110).pack(side="left", padx=(8, 0))
+        button(r, "Novo grupo", self.create_group, width=110).pack(side="left", padx=(8, 0))
         self.random_count = badge(c2, "0 disponíveis", "muted")
         self.random_count.pack(anchor="w", padx=18, pady=(0, 16))
 
@@ -623,6 +627,10 @@ class App(ctk.CTk):
 
     def record(self, slot, kind, file, result, detail=""):
         """Regista uma publicação (seguro a partir de qualquer thread)."""
+        try:
+            if file and Path(str(file)).exists(): file = item_label(file)
+        except Exception:
+            pass
         try: self.pubs.add(slot, kind, file, result, detail)
         except Exception: pass
         self.ui_queue.put(("history", None))
@@ -1144,6 +1152,21 @@ class App(ctk.CTk):
         else:
             self.log_message(msg)
 
+    def create_group(self):
+        """Cria uma subpasta «Grupo N» na pasta dos aleatórios e abre-a para lá pôr as fotos."""
+        try:
+            base = resolve_path(BASE_DIR, self.random_entry.get().strip() or "Conteudos/Aleatorios")
+            base.mkdir(parents=True, exist_ok=True)
+            n = 1
+            while (base / f"Grupo {n}").exists(): n += 1
+            folder = base / f"Grupo {n}"
+            folder.mkdir()
+            os.startfile(str(folder))
+            self.toast(f"Criada a pasta «Grupo {n}». Ponha lá as fotos que saem juntas (pode mudar o nome).", "ok", 6000)
+            self.log_message(f"Grupo criado: {folder}")
+        except Exception as exc:
+            self.toast(f"Não foi possível criar o grupo: {exc}", "bad")
+
     def load_ui(self):
         files = weekly_files(self.cfg)  # inclui a conversão das versões anteriores (vídeo de sábado à parte)
         for i, e in enumerate(self.fixed_entries):
@@ -1348,13 +1371,15 @@ class App(ctk.CTk):
     def refresh(self):
         now = datetime.now()
         ui_fixed = [e.get().strip() for e in self.fixed_entries]
-        count = len(available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), ui_fixed))
+        items = available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), ui_fixed)
+        count = len(items)
         for i, b in enumerate(self.fixed_day_badges):
             if i == now.weekday(): set_badge(b, "Hoje", "info")
             elif not ui_fixed[i]: set_badge(b, "Sem vídeo", "warn")
             else: b.configure(text="", fg_color="transparent")
         today_fixed = self.rotation.pick(self.sched_cfg, now.date())[1]
-        set_badge(self.random_count, f"{count} disponíveis", "ok" if count else "warn")
+        groups = sum(1 for it in items if it.is_dir())
+        set_badge(self.random_count, f"{count} disponíveis" + (f" · {groups} em grupo" if groups else ""), "ok" if count else "warn")
 
         # KPI
         v, d = self.kpi["estado"]
@@ -1539,7 +1564,7 @@ class App(ctk.CTk):
                               f"Nova tentativa em {retry} min. Veja Definições > Contas > Opções de início de sessão.")
                 return
 
-            self.post_log(f"Conteúdo escolhido: {selected.name}")
+            self.post_log(f"Conteúdo escolhido: {item_label(selected)}")
             ok, message = self.whatsapp.publicar_status(selected)
             self.post_log(message)
 
@@ -1550,7 +1575,7 @@ class App(ctk.CTk):
                     self.rotation.confirm(date_text, rot_idx)  # provavelmente saiu: não repetir o mesmo vídeo
                     self.record(slot.get("time"), kind_label, selected, "unconfirmed", message)
                     self.wa_notify("failed", "Status do WhatsApp por confirmar",
-                                   f"{slot.get('time')} · {kind_label} · {selected.name}\nO envio foi feito mas não confirmado. Verifique o Status no WhatsApp.")
+                                   f"{slot.get('time')} · {kind_label} · {item_label(selected)}\nO envio foi feito mas não confirmado. Verifique o Status no WhatsApp.")
                     self.post_log("ATENÇÃO: 'Send' foi clicado mas a publicação não foi confirmada. "
                                   "Este horário NÃO será repetido hoje. Verifique o Status no WhatsApp.")
                 else:
@@ -1562,10 +1587,10 @@ class App(ctk.CTk):
             self.scheduler_state.mark_done(date_text, index)
             self.rotation.confirm(date_text, rot_idx)
             self.record(slot.get("time"), kind_label, selected, "ok")
-            self.post_toast(f"Status das {slot.get('time')} publicado: {selected.name}")
+            self.post_toast(f"Status das {slot.get('time')} publicado: {item_label(selected)}")
             self.ui_queue.put(("published_slot", None))
-            self.wa_notify("published", "Status do WhatsApp publicado", f"{slot.get('time')} · {kind_label} · {selected.name}")
-            self.notify("Status publicado", f"{slot.get('time')} · {mode}{' · ' + fixed_label if fixed_label else ''}: {selected.name}")
+            self.wa_notify("published", "Status do WhatsApp publicado", f"{slot.get('time')} · {kind_label} · {item_label(selected)}")
+            self.notify("Status publicado", f"{slot.get('time')} · {mode}{' · ' + fixed_label if fixed_label else ''}: {item_label(selected)}")
             if mode == "Aleatório":
                 try:
                     destination = move_to_published(selected, self._published_folder(cfg))
@@ -1595,7 +1620,7 @@ class App(ctk.CTk):
         if selected is None:
             self.log_message(f"Não foi possível publicar o fixo: {fixed_label}.")
             self.toast(f"Não foi possível publicar: {fixed_label}.", "bad", 6000); return
-        self.log_message(f"Publicação manual do fixo de hoje ({fixed_label}): {selected.name}.")
+        self.log_message(f"Publicação manual do fixo de hoje ({fixed_label}): {item_label(selected)}.")
         self.toast(f"A publicar o fixo de hoje ({fixed_label})…", "info")
         self.publishing = True
         kind = kind or f"Fixo · {fixed_label} (manual)"
@@ -1612,8 +1637,8 @@ class App(ctk.CTk):
             if ok:
                 self.post_log("Publicação fixa confirmada. O ficheiro continua disponível.")
                 self.record("Manual", kind, selected, "ok")
-                self.post_toast(f"Status publicado: {selected.name}")
-                self.notify("Status publicado", f"Fixo: {selected.name}")
+                self.post_toast(f"Status publicado: {item_label(selected)}")
+                self.notify("Status publicado", f"Fixo: {item_label(selected)}")
             else:
                 self.record("Manual", kind, selected, "unconfirmed" if self.whatsapp.send_clicked else "failed", message)
                 self.post_toast(f"Falha ao publicar: {message}", "bad", 7000)
@@ -1630,8 +1655,8 @@ class App(ctk.CTk):
         if not available:
             self.log_message("Não existem aleatórios disponíveis.")
             self.toast("Não há aleatórios disponíveis. Acrescente ficheiros à pasta.", "warn"); return
-        selected = random.choice(available); self.log_message(f"Publicação manual aleatória: {selected.name}")
-        self.toast(f"A publicar um aleatório: {selected.name}…", "info")
+        selected = random.choice(available); self.log_message(f"Publicação manual aleatória: {item_label(selected)}")
+        self.toast(f"A publicar um aleatório: {item_label(selected)}…", "info")
         published = self._published_folder({"published_folder": self.published_entry.get().strip()})
         self.publishing = True
         threading.Thread(target=self.manual_worker, args=(selected, published), daemon=True).start()
@@ -1649,8 +1674,8 @@ class App(ctk.CTk):
                 self.post_toast(f"Falha ao publicar: {message}", "bad", 7000)
                 return
             self.record("Manual", "Aleatório (manual)", selected, "ok")
-            self.post_toast(f"Status publicado: {selected.name}")
-            self.notify("Status publicado", f"Aleatório: {selected.name}")
+            self.post_toast(f"Status publicado: {item_label(selected)}")
+            self.notify("Status publicado", f"Aleatório: {item_label(selected)}")
             try:
                 destination = move_to_published(selected, published)
                 self.post_log(f"Manual confirmado e movido para Publicados: {destination.name}")

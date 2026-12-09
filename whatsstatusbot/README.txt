@@ -1,4 +1,11 @@
-WhatsStatusBot v1.13.0 — Well Done | Status do WhatsApp
+WhatsStatusBot v1.14.0 — Well Done | Status do WhatsApp
+
+NOVO NA v1.14.0
+- FOTOS QUE SAEM JUNTAS: dentro da pasta dos aleatórios, ponha as fotos de um par (ou mais) numa
+  subpasta. A subpasta conta como UM aleatório: as fotos saem na mesma publicação, pela ordem do
+  nome, e a subpasta inteira passa para Publicados. Botão «Novo grupo» em Conteúdos.
+  (Máximo 10 ficheiros por grupo.)
+
 
 NOVO NA v1.13.0
 - SUSPENDER DEPOIS DE PUBLICAR: 2 minutos depois de cada publicação agendada, se ninguém estiver

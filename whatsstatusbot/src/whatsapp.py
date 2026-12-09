@@ -209,17 +209,57 @@ class WhatsApp:
         except Exception as exc:
             return False, f"Erro ao seleccionar ficheiro: {exc}"
 
-    def _wait_send(self, window, seconds=SEND_WAIT_SECONDS):
+    def _wait_send(self, window, seconds=SEND_WAIT_SECONDS, expected=1):
+        """Espera pelo botão «Send N selected» com N = número de ficheiros escolhidos."""
         end = time.time() + seconds
         while time.time() < end:
             buttons = self._send_buttons(window)
             for count, button in buttons:
-                if count == 1:
+                if count == expected:
                     return button
-            if buttons:
-                return "SEND2"
-            time.sleep(0.5)
+            if any(count > expected for count, _b in buttons):
+                return "SEND2"  # há ficheiros a mais (rascunho antigo)
+            time.sleep(0.5)  # menos do que o esperado: ainda a carregar
         return None
+
+    def _select_files(self, dialog, paths):
+        """Selecciona vários ficheiros da mesma pasta: abre a pasta e escreve "a.jpg" "b.jpg"."""
+        if len(paths) == 1:
+            return self._select_file(dialog, paths[0])
+        folder = paths[0].parent
+        edit = self._file_name_edit(dialog)
+        if edit is None:
+            return False, "Campo File name não encontrado."
+        try:
+            edit.set_focus()
+            edit.set_edit_text(str(folder))
+            edit.type_keys("{ENTER}")
+            time.sleep(1.5)
+            edit = self._file_name_edit(dialog) or edit
+            names = " ".join(f'"{p.name}"' for p in paths)
+            edit.set_focus()
+            edit.set_edit_text(names)
+            time.sleep(0.4)
+            edit.type_keys("{ENTER}")
+            return True, f"{len(paths)} ficheiros seleccionados no diálogo Open."
+        except Exception as exc:
+            return False, f"Erro ao seleccionar os ficheiros: {exc}"
+
+    def _file_name_edit(self, dialog):
+        edits = []
+        try:
+            for child in dialog.children():
+                try:
+                    if getattr(child.element_info, "class_name", "") == "Edit":
+                        edits.append((child.rectangle().top, child))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        if not edits:
+            return None
+        edits.sort(key=lambda item: item[0])
+        return edits[-1][1]
 
     def _confirm_return_to_status(self, window, seconds=30):
         end = time.time() + seconds
@@ -251,11 +291,19 @@ class WhatsApp:
         return False
 
     def publicar_status(self, ficheiro):
-        ficheiro = Path(ficheiro)
+        """Publica um ficheiro, uma lista de ficheiros ou uma subpasta (todas as fotos juntas)."""
+        from src.detector import item_files
         self.send_clicked = False
-
-        if not ficheiro.exists():
+        if isinstance(ficheiro, (list, tuple)):
+            files = [Path(f) for f in ficheiro]
+        else:
+            files = item_files(ficheiro)
+        if not files or not all(f.exists() for f in files):
             return False, "O ficheiro seleccionado não existe."
+        if len({f.parent for f in files}) > 1:
+            return False, "Os ficheiros de um grupo têm de estar na mesma pasta."
+        ficheiro = files[0]
+        label = ficheiro.name if len(files) == 1 else f"{files[0].parent.name} ({len(files)} ficheiros)"
 
         ok, message = self.ensure_open()
         if not ok:
@@ -292,14 +340,14 @@ class WhatsApp:
         if dialog is None:
             return False, "A janela 'Open' não foi encontrada."
 
-        ok, message = self._select_file(dialog, ficheiro)
+        ok, message = self._select_files(dialog, files)
         self._log(message)
         if not ok:
             return False, message
 
         self._log("A aguardar o carregamento do ficheiro no WhatsApp...")
 
-        send = self._wait_send(window)
+        send = self._wait_send(window, expected=len(files))
         if send == "SEND2":
             self._reset_composer(window)
             return False, (
@@ -314,10 +362,10 @@ class WhatsApp:
             self.send_clicked = True
             send.click_input()
         except Exception as exc:
-            return False, f"Erro ao clicar em 'Send 1 selected': {exc}"
+            return False, f"Erro ao clicar no botão de enviar: {exc}"
 
         self._log(
-            "Botão 'Send 1 selected' clicado. "
+            f"Botão de enviar ({len(files)} seleccionado{'s' if len(files) > 1 else ''}) clicado. "
             "A confirmar o retorno ao Status..."
         )
 
@@ -327,4 +375,4 @@ class WhatsApp:
                 "O WhatsApp não regressou ao estado Status/My status."
             )
 
-        return True, f"Publicação confirmada no WhatsApp: {ficheiro.name}"
+        return True, f"Publicação confirmada no WhatsApp: {label}"
