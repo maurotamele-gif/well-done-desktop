@@ -19,3 +19,14 @@ Estão em `src/sites.js`. Sem gerar de novo, pode criar `%APPDATA%\WellDone\site
 
 ## Windows SmartScreen
 Como o programa não tem assinatura digital paga, o Windows pode avisar «Windows protegeu o seu PC». Clique em **Mais informações → Executar mesmo assim**.
+
+## WhatsStatusBot (status do WhatsApp)
+Programa Windows que publica os status do WhatsApp da Well Done nos horários marcados. Código em `whatsstatusbot/`.
+
+1. No GitHub, abra **Actions → Gerar WhatsStatusBot → Run workflow**.
+2. Ao fim de ~5 minutos, abra a execução e descarregue **Artifacts → WhatsStatusBot**:
+   - **`WhatsStatusBot-Setup.exe`** (recomendado): instala sem administrador, cria o atalho «Well Done WhatsStatusBot» no Ambiente de trabalho e no Menu Iniciar. Não precisa de Python.
+   - `WhatsStatusBot-Portatil.zip`: a mesma aplicação, sem instalar.
+3. As actualizações mantêm a configuração, o histórico e os conteúdos. Na primeira instalação, a configuração de `C:\WhatsStatusBot` é importada automaticamente.
+4. Para versões fixas, crie uma etiqueta `whatsstatusbot-v1.9.7`; os ficheiros ficam em **Releases**.
+

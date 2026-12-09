@@ -1,0 +1,5 @@
+customtkinter
+pywinauto
+pywin32
+pillow
+pyinstaller

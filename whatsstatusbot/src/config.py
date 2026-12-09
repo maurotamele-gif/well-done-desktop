@@ -1,0 +1,56 @@
+import copy
+import json
+
+from src.paths import BASE_DIR
+
+CONFIG_FILE = BASE_DIR / "config.json"
+
+DEFAULT_CONFIG = {
+    "fixed_file": "",
+    "random_folder": "Conteudos/Aleatorios",
+    "published_folder": "Publicados",
+    "slots": [
+        {"enabled": True, "time": "08:00", "mode": "Fixo"},
+        {"enabled": True, "time": "13:00", "mode": "Aleatório"},
+        {"enabled": True, "time": "18:00", "mode": "Aleatório"},
+    ],
+    "start_with_windows": False,
+    "auto_start_scheduler": True,
+    # Minutos de tolerância depois do horário (ex.: PC ocupado às 13:00:00).
+    "grace_minutes": 10,
+    # Intervalo entre novas tentativas, dentro da tolerância, se falhar antes do envio.
+    "retry_minutes": 2,
+    # Acordar o PC da suspensão X minutos antes de cada horário.
+    # Modo de energia: "always_on" (recomendado em portáteis Modern Standby/S0)
+    # ou "sleep_wake" (suspender e acordar; só em PCs com S3).
+    "energy_mode": "always_on",
+    # Aspecto: "dark", "light" ou "system"
+    "theme": "dark",
+    "wake_enabled": True,
+    "wake_lead_minutes": 3,
+    # Voltar a suspender depois de publicar, se foi o programa que acordou o PC
+    # e ninguém mexeu no rato/teclado durante resleep_idle_seconds.
+    "resleep_after_publish": True,
+    "resleep_idle_seconds": 120,
+}
+
+
+def load_config():
+    data = copy.deepcopy(DEFAULT_CONFIG)
+    if CONFIG_FILE.exists():
+        try:
+            loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data.update(loaded)
+        except Exception:
+            pass
+    if not isinstance(data.get("slots"), list) or len(data["slots"]) < 3:
+        data["slots"] = copy.deepcopy(DEFAULT_CONFIG["slots"])
+    return data
+
+
+def save_config(data):
+    CONFIG_FILE.write_text(
+        json.dumps(data, ensure_ascii=False, indent=4),
+        encoding="utf-8"
+    )

@@ -1,0 +1,1214 @@
+import os
+import queue
+import random
+import sys
+import threading
+import time
+import winreg
+from collections import deque
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import customtkinter as ctk
+from tkinter import messagebox
+
+from src import dialogs, power, theme
+from src.config import load_config, save_config
+from src.detector import list_media
+from src.logger import LOG_FILE, register
+from src.paths import ASSETS_DIR, BASE_DIR
+from src.scheduler import SchedulerState
+from src.theme import C, ICONS, TONES, font, icon_font
+from src.tray import TrayIcon
+from src.utils import move_to_published, resolve_path
+from src.whatsapp import WhatsApp
+
+APP_NAME = "WhatsStatusBot"
+APP_VERSION = "1.9.7"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
+ENERGY_MODES = {"Sempre ligado": "always_on", "Suspender e acordar": "sleep_wake"}
+
+ctk.set_default_color_theme("blue")
+
+
+# ======================= Funções auxiliares (sem interface) =======================
+def parse_hhmm(value):
+    """'13:00' -> (13, 0). Lança ValueError se for inválido."""
+    parsed = datetime.strptime(str(value).strip(), "%H:%M")
+    return parsed.hour, parsed.minute
+
+
+def available_media(random_folder, fixed_file):
+    """Ficheiros aleatórios disponíveis, excluindo o ficheiro fixo."""
+    files = list_media(random_folder)
+    fixed = str(fixed_file or "").strip()
+    if fixed:
+        try:
+            fixed_resolved = Path(fixed).resolve()
+            files = [p for p in files if p.resolve() != fixed_resolved]
+        except Exception:
+            pass
+    return files
+
+
+def relative_to_base(value):
+    """Caminhos dentro da pasta do programa ficam relativos (a pasta pode ser movida)."""
+    if not value: return value
+    try:
+        path = Path(value)
+        if path.is_absolute():
+            return path.resolve().relative_to(BASE_DIR.resolve()).as_posix()
+    except Exception:
+        pass
+    return value
+
+
+def existing_or_default(value, default):
+    """Se um caminho absoluto guardado já não existe (pasta movida), usa o padrão."""
+    value = str(value or "").strip() or default
+    try:
+        path = Path(value)
+        if path.is_absolute() and not path.exists():
+            return default
+    except Exception:
+        return default
+    return value
+
+
+# ======================= Componentes visuais (estilo da Central) =======================
+def card(parent, **kw):
+    return ctk.CTkFrame(parent, fg_color=C["surface"], border_color=C["line"], border_width=1, corner_radius=14, **kw)
+
+
+def button(parent, text, command, kind="default", icon=None, width=None, **kw):
+    styles = {
+        "primary": dict(fg_color=C["ink"], hover_color=C["ink_strong"], text_color=C["on_ink"], border_width=0),
+        "default": dict(fg_color=C["field"], hover_color=C["surface3"], text_color=C["text"], border_width=1, border_color=C["line_strong"]),
+        "ghost": dict(fg_color="transparent", hover_color=C["surface3"], text_color=C["muted"], border_width=0),
+        "danger": dict(fg_color=C["bad_soft"], hover_color=C["surface3"], text_color=C["bad"], border_width=0),
+    }
+    b = ctk.CTkButton(parent, text=text, command=command, height=38, corner_radius=10,
+                      font=font(13.5, semi=True), **styles[kind], **({"width": width} if width else {}), **kw)
+    return b
+
+
+def badge(parent, text, tone="muted"):
+    fg, bg = TONES[tone]
+    return ctk.CTkLabel(parent, text=f"  {text}  ", height=22, corner_radius=11, fg_color=C[bg],
+                        text_color=C[fg], font=font(11.5, "bold"))
+
+
+def set_badge(widget, text, tone):
+    fg, bg = TONES[tone]
+    widget.configure(text=f"  {text}  ", fg_color=C[bg], text_color=C[fg])
+
+
+def entry(parent, **kw):
+    return ctk.CTkEntry(parent, height=40, corner_radius=10, fg_color=C["field"], border_color=C["line_strong"],
+                        border_width=1, text_color=C["text"], font=font(13), **kw)
+
+
+def switch(parent, text, variable, command=None):
+    return ctk.CTkSwitch(parent, text=text, variable=variable, command=command, progress_color=C["ink"],
+                         button_color=("#ffffff", "#f3efe6"), button_hover_color=("#ffffff", "#ffffff"),
+                         fg_color=C["line_strong"], text_color=C["text"], font=font(13))
+
+
+def segmented(parent, values, variable, command=None, width=None):
+    return ctk.CTkSegmentedButton(
+        parent, values=values, variable=variable, command=command, height=34, corner_radius=10,
+        fg_color=C["surface3"], selected_color=("#ffffff", "#2a2a2a"), selected_hover_color=("#ffffff", "#2a2a2a"),
+        unselected_color=C["surface3"], unselected_hover_color=C["surface2"], text_color=C["text"],
+        font=font(13, semi=True), **({"width": width} if width else {}),
+    )
+
+
+def label(parent, text, size=13, color="text", weight="normal", semi=False, **kw):
+    return ctk.CTkLabel(parent, text=text, font=font(size, weight, semi), text_color=C[color], **kw)
+
+
+def card_header(parent, title, subtitle=None):
+    head = ctk.CTkFrame(parent, fg_color="transparent")
+    head.pack(fill="x", padx=18, pady=(16, 8))
+    label(head, title, 15, weight="bold").pack(anchor="w")
+    if subtitle:
+        label(head, subtitle, 12.5, "muted", wraplength=760, justify="left").pack(anchor="w", pady=(2, 0))
+    return head
+
+
+class NavItem(ctk.CTkFrame):
+    """Item do menu lateral, como na Central (ícone + texto, barra vermelha quando activo)."""
+
+    def __init__(self, master, text, icon, command):
+        super().__init__(master, fg_color="transparent", corner_radius=10, height=38)
+        self.command, self.active = command, False
+        self.bar = ctk.CTkFrame(self, width=3, height=20, corner_radius=2, fg_color=C["ink"])
+        self.icon = None
+        if theme.FONT["icons"]:
+            self.icon = ctk.CTkLabel(self, text=ICONS[icon], font=icon_font(15), text_color=C["muted"], width=22)
+            self.icon.pack(side="left", padx=(12, 8), pady=8)
+        self.text = ctk.CTkLabel(self, text=text, font=font(13.5, semi=False), text_color=C["muted"], anchor="w")
+        self.text.pack(side="left", fill="x", expand=True, padx=(0 if self.icon else 12, 8), pady=8)
+        for w in (self, self.text) + ((self.icon,) if self.icon else ()):
+            w.bind("<Button-1>", lambda _e: self.command())
+            w.bind("<Enter>", lambda _e: self._hover(True))
+            w.bind("<Leave>", lambda _e: self.after(20, self._check_leave))
+
+    def _hover(self, on):
+        if not self.active:
+            self.configure(fg_color=C["surface3"] if on else "transparent")
+            colour = C["text"] if on else C["muted"]
+            self.text.configure(text_color=colour)
+            if self.icon: self.icon.configure(text_color=colour)
+
+    def _check_leave(self):
+        try:
+            x, y = self.winfo_pointerxy()
+            inside = self.winfo_rootx() <= x < self.winfo_rootx() + self.winfo_width() and \
+                self.winfo_rooty() <= y < self.winfo_rooty() + self.winfo_height()
+        except Exception:
+            inside = False
+        if not inside: self._hover(False)
+
+    def set_active(self, active):
+        self.active = active
+        self.configure(fg_color=C["ink_soft"] if active else "transparent")
+        colour = C["ink_strong"] if active else C["muted"]
+        self.text.configure(text_color=colour, font=font(13.5, semi=active))
+        if self.icon: self.icon.configure(text_color=colour)
+        if active: self.bar.place(x=0, rely=0.5, anchor="w")
+        else: self.bar.place_forget()
+
+
+# ======================= Janela principal =======================
+class App(ctk.CTk):
+    def __init__(self, startup_note=None):
+        self.cfg = load_config()  # NOTA: não usar "self.config" (é um método do Tkinter)
+        ctk.set_appearance_mode(self.cfg.get("theme", "dark"))
+        theme.load_private_fonts()
+        super().__init__(fg_color=C["bg"])
+        theme.resolve_fonts(self)
+
+        self.title(f"Well Done · WhatsStatusBot v{APP_VERSION}")
+        try: self.iconbitmap(str(ASSETS_DIR / "icon.ico"))
+        except Exception: pass
+        screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
+        width, height = min(1320, screen_w - 40), min(860, screen_h - 110)
+        self.geometry(f"{width}x{height}+{max(0, (screen_w - width) // 2)}+10")
+        self.minsize(min(1000, width), min(600, height))
+
+        self.sched_cfg = dict(self.cfg)
+        self.scheduler_state = SchedulerState(BASE_DIR)
+        self.last_attempt = {}
+        self.running = False
+        self.worker = None
+        self.publishing = False
+        self.exit_requested = False
+        self.dialog_open = False
+        self.action_queue = queue.Queue()
+        self.ui_queue = queue.Queue()
+        self.recent = deque(maxlen=7)
+        self.start_hidden = "--minimized" in sys.argv
+        self.started_at = None
+        self.tick_count = 0
+        self.standby_type = "unknown"
+
+        # Energia
+        self.woken_at = None
+        self.test_wake_at = None
+        self.test_publish_at = None
+        self.was_needed = False
+        self.wake_warning_shown = False
+        self.tray = None
+        self.wake = power.WakeTimer(
+            on_fire=lambda target, resumed: self.ui_queue.put(("wake", (target, resumed))),
+            on_resume=lambda seconds: self.ui_queue.put(("resumed", seconds)),
+        )
+
+        self.whatsapp = WhatsApp(log_callback=self.post_log)
+
+        self.build_ui()
+        self.load_ui()
+        self.show_page("painel")
+        self.refresh()
+
+        self.tray = TrayIcon(
+            title="WhatsStatusBot — Well Done",
+            on_show=lambda: self.action_queue.put("show"),
+            on_toggle=lambda: self.action_queue.put("toggle"),
+            on_publish_fixed=lambda: self.action_queue.put("fixed"),
+            on_publish_random=lambda: self.action_queue.put("random"),
+            on_exit=lambda: self.action_queue.put("exit"),
+            icon_path=ASSETS_DIR / "icon.ico",
+        )
+        self.tray.start()
+
+        self.log_message(f"Sistema iniciado (v{APP_VERSION}). Pasta de trabalho: {BASE_DIR}")
+        if startup_note: self.log_message(startup_note)
+        self.log_message("Fechar a janela [X] deixa o programa a trabalhar na bandeja do sistema (junto ao relógio).")
+        threading.Thread(target=self._detect_standby, daemon=True).start()
+
+        if self.cfg.get("auto_start_scheduler", True):
+            self.after(1200, self.start_scheduler)
+        if self.cfg.get("start_with_windows", False):
+            self._set_windows_startup(True)
+
+        self.after(500, self.tick)
+        self.after(1200, self._apply_start_hidden)
+        self.after(300, self._apply_taskbar_icon)
+
+    # ---------------------------------------------------------------- UI
+    def build_ui(self):
+        self.grid_columnconfigure(2, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        # ---- Menu lateral ----
+        side = ctk.CTkFrame(self, fg_color=C["surface"], corner_radius=0, width=244)
+        side.grid(row=0, column=0, sticky="ns")
+        side.grid_propagate(False)
+        side.pack_propagate(False)
+        ctk.CTkFrame(self, fg_color=C["line"], corner_radius=0, width=1).grid(row=0, column=1, sticky="ns")
+
+        brand = ctk.CTkFrame(side, fg_color="transparent")
+        brand.pack(fill="x", padx=16, pady=(16, 10))
+        tile = ctk.CTkFrame(brand, width=44, height=44, corner_radius=12, fg_color="#ffffff", border_width=1, border_color=C["line"])
+        tile.pack(side="left"); tile.pack_propagate(False)
+        try:
+            from PIL import Image
+            logo = ctk.CTkImage(Image.open(ASSETS_DIR / "logo.png"), size=(38, 38))
+            ctk.CTkLabel(tile, text="", image=logo).place(relx=0.5, rely=0.5, anchor="center")
+        except Exception:
+            ctk.CTkLabel(tile, text="WD", text_color="#d9261f", font=font(14, "bold")).place(relx=0.5, rely=0.5, anchor="center")
+        names = ctk.CTkFrame(brand, fg_color="transparent")
+        names.pack(side="left", padx=11)
+        label(names, "Well Done", 17, weight="bold").pack(anchor="w")
+        label(names, "Status do WhatsApp", 11.5, "muted").pack(anchor="w")
+
+        self.nav = {}
+        groups = [("Principal", [("painel", "Painel", "home"), ("conteudos", "Conteúdos", "photo"),
+                                 ("agenda", "Agenda", "calendar"), ("historico", "Histórico", "history")]),
+                  ("Sistema", [("energia", "Energia", "power")])]
+        for title, items in groups:
+            label(side, title.upper(), 10.5, "faint", semi=True).pack(anchor="w", padx=26, pady=(14, 4))
+            for key, text, icon in items:
+                item = NavItem(side, text, icon, lambda k=key: self.show_page(k))
+                item.pack(fill="x", padx=14, pady=1)
+                self.nav[key] = item
+
+        foot = ctk.CTkFrame(side, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", padx=16, pady=14)
+        self.pulse_sched = self._pulse(foot, "A iniciar…")
+        self.pulse_next = self._pulse(foot, "Próximo: —")
+        self.pulse_power = self._pulse(foot, "Energia: —")
+        self.theme_var = ctk.StringVar(value={v: k for k, v in THEMES.items()}.get(self.cfg.get("theme", "dark"), "Escuro"))
+        segmented(foot, list(THEMES), self.theme_var, command=self.change_theme).pack(fill="x", pady=(12, 0))
+        label(foot, f"v{APP_VERSION} · Fechar [X] = bandeja", 10.5, "faint").pack(anchor="w", pady=(8, 0))
+
+        # ---- Área principal (uma página por módulo) ----
+        main = ctk.CTkFrame(self, fg_color=C["bg"], corner_radius=0)
+        main.grid(row=0, column=2, sticky="nsew")
+        self.pages = {}
+        for key in ("painel", "conteudos", "agenda", "energia"):
+            page = ctk.CTkScrollableFrame(main, fg_color=C["bg"], corner_radius=0,
+                                          scrollbar_button_color=C["surface3"], scrollbar_button_hover_color=C["line_strong"])
+            self.pages[key] = page
+        self.pages["historico"] = ctk.CTkFrame(main, fg_color=C["bg"], corner_radius=0)
+
+        self._build_painel(self.pages["painel"])
+        self._build_conteudos(self.pages["conteudos"])
+        self._build_agenda(self.pages["agenda"])
+        self._build_historico(self.pages["historico"])
+        self._build_energia(self.pages["energia"])
+
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _pulse(self, parent, text):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=2)
+        dot = ctk.CTkLabel(row, text="●", font=font(11), text_color=C["faint"], width=14)
+        dot.pack(side="left")
+        txt = label(row, text, 12, "muted", anchor="w")
+        txt.pack(side="left", padx=(4, 0))
+        return dot, txt
+
+    def _set_pulse(self, pulse, text, tone):
+        dot, txt = pulse
+        dot.configure(text_color=C[TONES[tone][0]] if tone != "muted" else C["faint"])
+        txt.configure(text=text)
+
+    def _page_header(self, page, title, subtitle, actions=()):
+        head = ctk.CTkFrame(page, fg_color="transparent")
+        head.pack(fill="x", padx=28, pady=(26, 18))
+        left = ctk.CTkFrame(head, fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True)
+        label(left, title, 28, weight="bold").pack(anchor="w")
+        label(left, subtitle, 13.5, "muted", wraplength=640, justify="left").pack(anchor="w", pady=(4, 0))
+        right = ctk.CTkFrame(head, fg_color="transparent")
+        right.pack(side="right", anchor="s")
+        made = []
+        for spec in actions:
+            b = button(right, **spec)
+            b.pack(side="left", padx=(8, 0))
+            made.append(b)
+        return made
+
+    # ---- Painel ----
+    def _build_painel(self, page):
+        (self.toggle_btn, _, _) = self._page_header(page, "Painel", "Resumo do dia e próximas publicações de status no WhatsApp.", [
+            dict(text="Iniciar agendamento", command=self.toggle_scheduler, kind="primary", icon="play"),
+            dict(text="Publicar fixo", command=self.publish_fixed_now, icon="pin"),
+            dict(text="Publicar aleatório", command=self.publish_random_now, icon="shuffle"),
+        ])
+        grid = ctk.CTkFrame(page, fg_color="transparent")
+        grid.pack(fill="x", padx=28)
+        self.kpi = {}
+        for col, (key, title) in enumerate([("estado", "Agendamento"), ("proximo", "Próxima publicação"),
+                                            ("aleatorios", "Aleatórios disponíveis"), ("energia", "Energia")]):
+            grid.grid_columnconfigure(col, weight=1, uniform="kpi")
+            box = card(grid)
+            box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 6, 0 if col == 3 else 6))
+            v = label(box, "—", 26, weight="bold"); v.pack(anchor="w", padx=18, pady=(16, 0))
+            l = label(box, title, 12.5, "muted", semi=True); l.pack(anchor="w", padx=18)
+            d = label(box, "", 12, "faint"); d.pack(anchor="w", padx=18, pady=(0, 14))
+            self.kpi[key] = (v, d)
+
+        plan = card(page)
+        plan.pack(fill="x", padx=28, pady=(16, 0))
+        card_header(plan, "Plano de hoje", "Cada horário publica uma vez por dia. Tolerância de 10 minutos se o PC estiver ocupado.")
+        self.plan_rows = []
+        for i in range(3):
+            row = ctk.CTkFrame(plan, fg_color="transparent")
+            row.pack(fill="x", padx=18, pady=(0, 10 if i == 2 else 4))
+            t = label(row, "--:--", 20, weight="bold", width=80, anchor="w"); t.pack(side="left")
+            m = badge(row, "Fixo", "info"); m.pack(side="left", padx=(6, 0))
+            s = badge(row, "—", "muted"); s.pack(side="right")
+            self.plan_rows.append((t, m, s))
+
+        act = card(page)
+        act.pack(fill="x", padx=28, pady=(16, 28))
+        head = card_header(act, "Actividade recente")
+        button(head, "Ver histórico", lambda: self.show_page("historico"), kind="ghost", width=120).place(relx=1.0, rely=0.0, anchor="ne")
+        self.recent_box = ctk.CTkFrame(act, fg_color="transparent")
+        self.recent_box.pack(fill="x", padx=18, pady=(0, 14))
+        self.recent_labels = [label(self.recent_box, "", 12.5, "muted", anchor="w", justify="left", wraplength=900) for _ in range(7)]
+        for l in self.recent_labels: l.pack(fill="x", anchor="w")
+
+    # ---- Conteúdos ----
+    def _build_conteudos(self, page):
+        self._page_header(page, "Conteúdos", "Ficheiro fixo (repete todos os dias) e pasta de aleatórios (cada um é publicado uma vez).", [
+            dict(text="Guardar", command=self.save_ui, kind="primary", icon="save"),
+        ])
+        c1 = card(page); c1.pack(fill="x", padx=28)
+        card_header(c1, "Conteúdo fixo", "Imagem ou vídeo publicado nos horários «Fixo». Não é movido depois de publicar.")
+        r = ctk.CTkFrame(c1, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 16))
+        self.fixed_entry = entry(r); self.fixed_entry.pack(side="left", fill="x", expand=True)
+        button(r, "Escolher", self.choose_fixed, width=110).pack(side="left", padx=(8, 0))
+
+        c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 0))
+        card_header(c2, "Conteúdos aleatórios", "Nos horários «Aleatório» escolhe um ficheiro desta pasta e, depois de confirmado, move-o para Publicados.")
+        r = ctk.CTkFrame(c2, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 8))
+        self.random_entry = entry(r); self.random_entry.pack(side="left", fill="x", expand=True)
+        button(r, "Escolher", self.choose_random_folder, width=110).pack(side="left", padx=(8, 0))
+        button(r, "Abrir pasta", lambda: self.open_path(self.random_entry.get()), width=110).pack(side="left", padx=(8, 0))
+        self.random_count = badge(c2, "0 disponíveis", "muted")
+        self.random_count.pack(anchor="w", padx=18, pady=(0, 16))
+
+        c3 = card(page); c3.pack(fill="x", padx=28, pady=(16, 28))
+        card_header(c3, "Publicados", "Para onde vão os aleatórios já publicados.")
+        r = ctk.CTkFrame(c3, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 16))
+        self.published_entry = entry(r); self.published_entry.pack(side="left", fill="x", expand=True)
+        button(r, "Abrir pasta", lambda: self.open_path(self.published_entry.get()), width=110).pack(side="left", padx=(8, 0))
+
+    # ---- Agenda ----
+    def _build_agenda(self, page):
+        self._page_header(page, "Agenda", "Três horários por dia. Cada um publica o conteúdo fixo ou um aleatório.", [
+            dict(text="Guardar", command=self.save_ui, kind="primary", icon="save"),
+        ])
+        c = card(page); c.pack(fill="x", padx=28)
+        card_header(c, "Horários", "Formato HH:MM (ex.: 08:00).")
+        self.enabled_vars, self.time_vars, self.mode_vars, self.agenda_badges = [], [], [], []
+        defaults = [(True, "08:00", "Fixo"), (True, "13:00", "Aleatório"), (True, "18:00", "Aleatório")]
+        for i in range(3):
+            row = ctk.CTkFrame(c, fg_color="transparent"); row.pack(fill="x", padx=18, pady=(0, 16 if i == 2 else 8))
+            en, tm, md = ctk.BooleanVar(value=defaults[i][0]), ctk.StringVar(value=defaults[i][1]), ctk.StringVar(value=defaults[i][2])
+            switch(row, f"Horário {i + 1}", en).pack(side="left")
+            ctk.CTkEntry(row, textvariable=tm, width=90, height=38, corner_radius=10, fg_color=C["field"],
+                         border_color=C["line_strong"], text_color=C["text"], font=font(15, "bold"),
+                         justify="center").pack(side="left", padx=(18, 12))
+            segmented(row, ["Fixo", "Aleatório"], md, width=190).pack(side="left")
+            b = badge(row, "—", "muted"); b.pack(side="right")
+            self.enabled_vars.append(en); self.time_vars.append(tm); self.mode_vars.append(md); self.agenda_badges.append(b)
+
+        c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 28))
+        card_header(c2, "Arranque")
+        self.start_windows_var = ctk.BooleanVar(value=self.cfg.get("start_with_windows", False))
+        self.auto_schedule_var = ctk.BooleanVar(value=self.cfg.get("auto_start_scheduler", True))
+        switch(c2, "Iniciar automaticamente com o Windows", self.start_windows_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
+        switch(c2, "Iniciar o agendamento ao abrir o programa", self.auto_schedule_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 16))
+
+    # ---- Histórico ----
+    def _build_historico(self, page):
+        self._page_header(page, "Histórico", "Tudo o que o programa fez. Fica também guardado em Logs\\historico.txt.", [
+            dict(text="Abrir ficheiro", command=lambda: self.open_path(LOG_FILE), icon="open"),
+            dict(text="Limpar ecrã", command=lambda: self.log.delete("1.0", "end"), kind="ghost", icon="clear"),
+        ])
+        box = card(page); box.pack(fill="both", expand=True, padx=28, pady=(0, 28))
+        self.log = ctk.CTkTextbox(box, fg_color="transparent", text_color=C["text"], font=ctk.CTkFont(family="Consolas", size=13),
+                                  wrap="word", border_width=0, scrollbar_button_color=C["surface3"])
+        self.log.pack(fill="both", expand=True, padx=10, pady=10)
+
+    # ---- Energia ----
+    def _build_energia(self, page):
+        self._page_header(page, "Energia", "Como o PC se mantém disponível para publicar nos horários.", [
+            dict(text="Configurar Windows", command=self.configure_windows, kind="primary", icon="settings"),
+        ])
+        c0 = card(page); c0.pack(fill="x", padx=28)
+        card_header(c0, "Este PC")
+        r = ctk.CTkFrame(c0, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 16))
+        self.standby_badge = badge(r, "A verificar…", "muted"); self.standby_badge.pack(side="left")
+        self.standby_text = label(r, "", 12.5, "muted", wraplength=640, justify="left")
+        self.standby_text.pack(side="left", padx=10)
+
+        c1 = card(page); c1.pack(fill="x", padx=28, pady=(16, 0))
+        card_header(c1, "Modo de energia")
+        self.energy_var = ctk.StringVar(value={v: k for k, v in ENERGY_MODES.items()}.get(self.cfg.get("energy_mode", "always_on"), "Sempre ligado"))
+        segmented(c1, list(ENERGY_MODES), self.energy_var, command=lambda _v: (self.save_ui(), self.update_energy_texts())).pack(anchor="w", padx=18)
+        self.energy_text = label(c1, "", 12.5, "muted", wraplength=760, justify="left")
+        self.energy_text.pack(anchor="w", padx=18, pady=(10, 8))
+        self.resleep_var = ctk.BooleanVar(value=self.cfg.get("resleep_after_publish", True))
+        self.resleep_switch = switch(c1, "Voltar a suspender depois de publicar", self.resleep_var, self.save_ui)
+        self.resleep_switch.pack(anchor="w", padx=18, pady=(0, 16))
+
+        c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 28))
+        card_header(c2, "Testes", "Faça estes testes depois de «Configurar Windows».")
+        r = ctk.CTkFrame(c2, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 6))
+        button(r, "Testar publicação daqui a 3 min", self.test_publish, icon="test").pack(side="left")
+        label(r, "Publica o conteúdo fixo. Pode fechar a tampa e ver depois no WhatsApp se saiu.", 12.5, "muted",
+              wraplength=460, justify="left").pack(side="left", padx=12)
+        r = ctk.CTkFrame(c2, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(6, 16))
+        self.test_wake_btn = button(r, "Testar acordar (2 min)", self.test_wake, icon="clock")
+        self.test_wake_btn.pack(side="left")
+        label(r, "Só para o modo «Suspender e acordar»: suspenda o PC logo a seguir.", 12.5, "muted",
+              wraplength=460, justify="left").pack(side="left", padx=12)
+
+    def update_energy_texts(self):
+        mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
+        if mode == "always_on":
+            text = ("Ligado à corrente, o PC não suspende — nem com a tampa fechada. O ecrã apaga-se sozinho e "
+                    "o programa acende-o só para publicar. Na bateria o PC funciona normalmente.\n"
+                    "Uso diário: deixe o portátil ligado à corrente e NÃO use Iniciar > Energia > Suspender.")
+        else:
+            text = ("O programa acorda o PC da suspensão 3 minutos antes de cada horário e volta a suspendê-lo depois. "
+                    "Só funciona em PCs com suspensão S3 — veja «Este PC» acima.")
+        self.energy_text.configure(text=text)
+        if mode == "sleep_wake":
+            self.resleep_switch.pack(anchor="w", padx=18, pady=(0, 16), after=self.energy_text)
+            self.energy_text.pack_configure(pady=(10, 8))
+        else:
+            self.resleep_switch.pack_forget()
+            self.energy_text.pack_configure(pady=(10, 16))
+        self.test_wake_btn.configure(state="normal" if mode == "sleep_wake" else "disabled")
+
+    def _detect_standby(self):
+        kind = power.detect_standby()
+        self.ui_queue.put(("standby", kind))
+
+    def on_standby(self, kind):
+        self.standby_type = kind
+        if kind == "modern":
+            set_badge(self.standby_badge, "Modern Standby (S0)", "warn")
+            self.standby_text.configure(text="Este PC não pode ser acordado da suspensão por programas. Use o modo «Sempre ligado».")
+            if self.cfg.get("energy_mode") == "sleep_wake":
+                self.log_message("AVISO: este PC usa Modern Standby (S0) e não acorda sozinho. Mude para «Sempre ligado» em Energia.")
+        elif kind == "s3":
+            set_badge(self.standby_badge, "Suspensão S3", "ok")
+            self.standby_text.configure(text="Este PC pode ser acordado da suspensão. Os dois modos funcionam.")
+        else:
+            set_badge(self.standby_badge, "Desconhecido", "muted")
+            self.standby_text.configure(text="Não foi possível ler o tipo de suspensão. Em caso de dúvida, use «Sempre ligado».")
+
+    def show_page(self, key):
+        for name, page in self.pages.items():
+            page.pack_forget()
+        self.pages[key].pack(fill="both", expand=True)
+        for name, item in self.nav.items():
+            item.set_active(name == key)
+
+    def change_theme(self, value):
+        ctk.set_appearance_mode(THEMES.get(value, "dark"))
+        self.after(400, self._apply_taskbar_icon)  # o CustomTkinter recria a barra de título
+        self.save_ui(quiet=True)
+
+    def open_path(self, value):
+        try:
+            path = resolve_path(BASE_DIR, str(value).strip() or ".")
+            if not path.exists() and not path.suffix: path.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(path))
+        except Exception as exc:
+            self.log_message(f"Não foi possível abrir: {exc}")
+
+    def _apply_taskbar_icon(self):
+        """Ícone Well Done na barra de tarefas (ícone grande) e na barra de título (pequeno)."""
+        ico = ASSETS_DIR / "icon.ico"
+        try:
+            from PIL import Image, ImageTk
+            self._icon_photo = ImageTk.PhotoImage(Image.open(ASSETS_DIR / "logo.png"))
+            self.wm_iconphoto(True, self._icon_photo)
+        except Exception:
+            pass
+        if sys.platform != "win32" or not ico.exists():
+            return
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.LoadImageW.restype = ctypes.c_void_p
+            user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+            hwnd = int(self.wm_frame(), 16)
+            IMAGE_ICON, LR_LOADFROMFILE, WM_SETICON = 1, 0x10, 0x80
+            big = user32.LoadImageW(None, str(ico), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+            small = user32.LoadImageW(None, str(ico), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+            if big: user32.SendMessageW(hwnd, WM_SETICON, 1, big)
+            if small: user32.SendMessageW(hwnd, WM_SETICON, 0, small)
+        except Exception:
+            pass
+
+    def notify(self, title, message):
+        """Notificação do Windows junto ao relógio (seguro a partir de qualquer thread)."""
+        try:
+            if self.tray: self.tray.notify(title, message)
+        except Exception:
+            pass
+
+    def on_resumed(self, seconds):
+        """O PC voltou de uma suspensão."""
+        if seconds < 60:
+            return
+        minutes = int(seconds // 60)
+        since = datetime.now() - timedelta(seconds=seconds)
+        msg = f"O PC esteve suspenso cerca de {minutes} min (desde as {since:%H:%M})."
+        if self.sched_cfg.get("energy_mode", "always_on") == "always_on":
+            self.log_message("ATENÇÃO: " + msg + " No modo «Sempre ligado» não use Suspender: "
+                             "nesse período nada é publicado. Pode fechar a tampa ou deixar o ecrã apagar.")
+            self.notify("O PC esteve suspenso", msg + " Neste modo não use Suspender.")
+        else:
+            self.log_message(msg)
+
+    def load_ui(self):
+        self.fixed_entry.insert(0, self.cfg.get("fixed_file", ""))
+        self.random_entry.insert(0, existing_or_default(self.cfg.get("random_folder"), "Conteudos/Aleatorios"))
+        self.published_entry.insert(0, existing_or_default(self.cfg.get("published_folder"), "Publicados"))
+        slots = self.cfg.get("slots", [])
+        for i in range(3):
+            slot = slots[i] if i < len(slots) else {}
+            self.enabled_vars[i].set(bool(slot.get("enabled", True)))
+            self.time_vars[i].set(slot.get("time", ["08:00", "13:00", "18:00"][i]))
+            self.mode_vars[i].set(slot.get("mode", "Aleatório"))
+        self.update_energy_texts()
+
+    # ---------------------------------------------------------------- Registo
+    def log_message(self, message):
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        try:
+            self.log.insert("end", f"[{timestamp}] {message}\n")
+            self.log.see("end")
+        except Exception:
+            pass
+        self.recent.appendleft(f"{timestamp}   {message}")
+        try:
+            for i, lbl in enumerate(self.recent_labels):
+                lbl.configure(text=self.recent[i] if i < len(self.recent) else "")
+        except Exception:
+            pass
+        try: register(message)
+        except Exception: pass
+
+    def post_log(self, message):
+        self.ui_queue.put(("log", message))
+
+    def post_refresh(self):
+        self.ui_queue.put(("refresh", None))
+
+    def process_ui_queue(self):
+        try:
+            while True:
+                kind, value = self.ui_queue.get_nowait()
+                if kind == "log": self.log_message(value)
+                elif kind == "refresh": self.refresh()
+                elif kind == "wake": self.on_wake(*value)
+                elif kind == "chosen": self.on_chosen(*value)
+                elif kind == "standby": self.on_standby(value)
+                elif kind == "resumed": self.on_resumed(value)
+        except queue.Empty:
+            pass
+
+    # ---------------------------------------------------------------- Configuração
+    def collect_config(self):
+        slots = []
+        for i in range(3):
+            value = self.time_vars[i].get().strip()
+            try: h, m = parse_hhmm(value)
+            except ValueError: raise ValueError(f"Horário inválido no horário {i + 1}: {value}")
+            mode = self.mode_vars[i].get()
+            if mode not in ("Fixo", "Aleatório"):
+                raise ValueError(f"Modo inválido no horário {i + 1}: {mode}")
+            slots.append({"enabled": bool(self.enabled_vars[i].get()), "time": f"{h:02d}:{m:02d}", "mode": mode})
+        data = dict(self.cfg)
+        energy_mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
+        data.update({
+            "fixed_file": self.fixed_entry.get().strip(),
+            "random_folder": relative_to_base(self.random_entry.get().strip()),
+            "published_folder": relative_to_base(self.published_entry.get().strip()),
+            "slots": slots,
+            "start_with_windows": bool(self.start_windows_var.get()),
+            "auto_start_scheduler": bool(self.auto_schedule_var.get()),
+            "energy_mode": energy_mode,
+            "wake_enabled": energy_mode == "sleep_wake",
+            "resleep_after_publish": bool(self.resleep_var.get()),
+            "theme": THEMES.get(self.theme_var.get(), "dark"),
+        })
+        return data
+
+    def _apply_config(self):
+        self.cfg = self.collect_config()
+        save_config(self.cfg)
+        self.sched_cfg = dict(self.cfg)
+        for i, slot in enumerate(self.cfg["slots"]):
+            self.time_vars[i].set(slot["time"])
+        self._set_windows_startup(self.cfg.get("start_with_windows", False))
+
+    def save_ui(self, quiet=False):
+        try:
+            self._apply_config()
+            if not quiet: self.log_message("Configuração guardada.")
+            self.refresh()
+        except Exception as exc:
+            self.log_message(f"Erro de configuração: {exc}")
+
+    def save_config_quiet(self):
+        try:
+            self._apply_config(); return True
+        except Exception as exc:
+            self.log_message(f"Erro de configuração: {exc}"); return False
+
+    # ---------------------------------------------------------------- Arranque com o Windows
+    def _startup_command(self):
+        if getattr(sys, "frozen", False):
+            return f'"{Path(sys.executable).resolve()}" --minimized'
+        exe = Path(sys.executable)
+        pythonw = exe.with_name("pythonw.exe")
+        if pythonw.exists(): exe = pythonw
+        return f'"{exe}" "{BASE_DIR / "app.py"}" --minimized'
+
+    def _set_windows_startup(self, enabled):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                if enabled:
+                    winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, self._startup_command())
+                else:
+                    try: winreg.DeleteValue(key, APP_NAME)
+                    except FileNotFoundError: pass
+        except Exception as exc:
+            self.log_message(f"Não foi possível alterar o arranque do Windows: {exc}")
+
+    # ---------------------------------------------------------------- Escolha de ficheiros
+    def _open_dialog(self, kind, field, title):
+        if self.dialog_open:
+            self.log_message("Já existe uma janela de escolha aberta (veja a barra de tarefas)."); return
+        self.dialog_open = True
+        callback = lambda path, error: self.ui_queue.put(("chosen", (field, path, error)))
+        if kind == "file": dialogs.ask_file(self, title, callback)
+        else: dialogs.ask_folder(self, title, callback)
+
+    def choose_fixed(self):
+        self._open_dialog("file", "fixed", "Seleccione o conteúdo fixo")
+
+    def choose_random_folder(self):
+        self._open_dialog("folder", "random", "Seleccione a pasta dos conteúdos aleatórios")
+
+    def on_chosen(self, field, path, error):
+        self.dialog_open = False
+        if error is not None:
+            self.log_message(f"Erro na janela de escolha: {error}. Escreva o caminho no campo e clique em Guardar.")
+            return
+        if not path: return
+        target = self.fixed_entry if field == "fixed" else self.random_entry
+        target.delete(0, "end"); target.insert(0, path); self.save_ui()
+        self.lift(); self.focus_force()
+
+    @staticmethod
+    def _published_folder(cfg):
+        path = resolve_path(BASE_DIR, cfg.get("published_folder") or "Publicados")
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    # ---------------------------------------------------------------- Estado / painel
+    def slot_status(self, index, slot, now):
+        """(texto, tom) do estado de um horário hoje."""
+        if not slot.get("enabled"): return "Desactivado", "muted"
+        date_text = now.strftime("%Y-%m-%d")
+        state = self.scheduler_state.data.get(self.scheduler_state.key(date_text, index))
+        if state == "done": return "Publicado", "ok"
+        if state == "unconfirmed": return "Por confirmar", "warn"
+        try: start = self._slot_datetime(slot, now)
+        except Exception: return "Horário inválido", "bad"
+        if now < start: return ("Agendado", "info") if self.running else ("Parado", "muted")
+        if self._in_window(slot, now): return ("A publicar…", "warn") if self.publishing else ("Agora", "warn")
+        return "Não publicado", "bad"
+
+    def refresh(self):
+        now = datetime.now()
+        count = len(available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), self.fixed_entry.get().strip()))
+        set_badge(self.random_count, f"{count} disponíveis", "ok" if count else "warn")
+
+        # KPI
+        v, d = self.kpi["estado"]
+        v.configure(text="Activo" if self.running else "Parado", text_color=C["ok"] if self.running else C["muted"])
+        d.configure(text=f"desde {self.started_at:%H:%M}" if self.running and self.started_at else "Inicie para publicar nos horários")
+        nxt = self.next_publication(now)
+        v, d = self.kpi["proximo"]
+        if nxt:
+            when, mode = nxt
+            v.configure(text=when.strftime("%H:%M"))
+            d.configure(text=f"{'Hoje' if when.date() == now.date() else 'Amanhã'} · {mode}")
+        else:
+            v.configure(text="—"); d.configure(text="Nenhum horário activo" if self.running else "Agendamento parado")
+        v, d = self.kpi["aleatorios"]
+        v.configure(text=str(count), text_color=C["text"] if count else C["warn"])
+        d.configure(text="na pasta de aleatórios" if count else "Acrescente conteúdos à pasta")
+        v, d = self.kpi["energia"]
+        mode = self.sched_cfg.get("energy_mode", "always_on")
+        v.configure(text="Sempre ligado" if mode == "always_on" else "Suspender", text_color=C["text"])
+        d.configure(text="Ligado à corrente" if power.on_ac_power() else "Na bateria")
+
+        # Plano de hoje + Agenda
+        for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
+            t, m, s = self.plan_rows[i]
+            t.configure(text=slot.get("time", "--:--"), text_color=C["text"] if slot.get("enabled") else C["faint"])
+            set_badge(m, slot.get("mode", "—"), "info" if slot.get("mode") == "Fixo" else "ink")
+            text, tone = self.slot_status(i, slot, now)
+            set_badge(s, text, tone)
+            set_badge(self.agenda_badges[i], text, tone)
+
+        # Menu lateral
+        self._set_pulse(self.pulse_sched, "Agendamento activo" if self.running else "Agendamento parado", "ok" if self.running else "muted")
+        self._set_pulse(self.pulse_next, f"Próximo: {nxt[0]:%H:%M} · {nxt[1]}" if nxt else "Próximo: —", "info" if nxt else "muted")
+        ac = power.on_ac_power()
+        self._set_pulse(self.pulse_power, ("Corrente" if ac else "Bateria") + (" · sempre ligado" if mode == "always_on" else " · suspender"),
+                        "ok" if ac or mode != "always_on" else "warn")
+        try:
+            self.toggle_btn.configure(text="Parar agendamento" if self.running else "Iniciar agendamento",
+                                      fg_color=C["bad_soft"] if self.running else C["ink"],
+                                      text_color=C["bad"] if self.running else C["on_ink"],
+                                      hover_color=C["surface3"] if self.running else C["ink_strong"])
+        except Exception:
+            pass
+
+    def next_publication(self, now):
+        if not self.running: return None
+        today = now.strftime("%Y-%m-%d"); best = None
+        for i, slot in enumerate(self.sched_cfg.get("slots", [])[:3]):
+            if not slot.get("enabled"): continue
+            try:
+                candidate = self._slot_datetime(slot, now)
+                finished = self.scheduler_state.finished(today, i)
+                pending_now = self._in_window(slot, now) and not finished
+                if finished or (candidate <= now and not pending_now):
+                    candidate += timedelta(days=1)
+                if best is None or candidate < best[0]: best = (candidate, slot.get("mode"))
+            except Exception:
+                pass
+        return best
+
+    # ---------------------------------------------------------------- Agendador
+    def _slot_datetime(self, slot, day):
+        h, m = parse_hhmm(slot.get("time"))
+        return day.replace(hour=h, minute=m, second=0, microsecond=0)
+
+    def _in_window(self, slot, now):
+        try: start = self._slot_datetime(slot, now)
+        except Exception: return False
+        grace = max(1, int(self.sched_cfg.get("grace_minutes", 10)))
+        return start <= now < start + timedelta(minutes=grace)
+
+    def slot_due(self, index, slot, now, date_text):
+        if not slot.get("enabled"): return False
+        if not self._in_window(slot, now): return False
+        if self.scheduler_state.finished(date_text, index): return False
+        last = self.last_attempt.get((date_text, index))
+        retry = max(1, int(self.sched_cfg.get("retry_minutes", 2)))
+        if last is not None and now - last < timedelta(minutes=retry): return False
+        return True
+
+    def toggle_scheduler(self):
+        if self.running: self.stop_scheduler()
+        else: self.start_scheduler()
+
+    def start_scheduler(self):
+        if self.running: return
+        if not self.save_config_quiet(): return
+        self.running = True
+        self.started_at = datetime.now()
+        self.log_message("Agendamento iniciado.")
+        self.worker = threading.Thread(target=self.scheduler_loop, daemon=True, name="WhatsStatusScheduler")
+        self.worker.start()
+        self.refresh()
+
+    def stop_scheduler(self):
+        self.running = False
+        self.log_message("Agendamento parado.")
+        self.refresh()
+
+    def scheduler_loop(self):
+        while self.running:
+            try:
+                if not self.publishing:
+                    cfg = self.sched_cfg
+                    now = datetime.now(); date_text = now.strftime("%Y-%m-%d")
+                    for i, slot in enumerate(cfg.get("slots", [])[:3]):
+                        if not self.running or self.publishing: break
+                        if self.slot_due(i, slot, now, date_text):
+                            self.execute_slot(i, slot, cfg, date_text)
+                            break
+            except Exception as exc:
+                self.post_log(f"Erro inesperado no agendador: {exc}")
+            time.sleep(1)
+
+    def _prepare_screen(self):
+        """Acende o ecrã (modo sempre ligado) e confirma que não está bloqueado."""
+        power.nudge_display()
+        time.sleep(1.5)
+        return not power.session_locked()
+
+    def execute_slot(self, index, slot, cfg, date_text):
+        self.publishing = True
+        self.last_attempt[(date_text, index)] = datetime.now()
+        mode = slot.get("mode")
+        retry = int(cfg.get("retry_minutes", 2))
+        try:
+            self.post_log(f"Horário {slot.get('time')} atingido. Modo: {mode}.")
+            if mode == "Fixo":
+                selected = Path(str(cfg.get("fixed_file", "")).strip())
+                if not str(cfg.get("fixed_file", "")).strip() or not selected.exists():
+                    self.post_log(f"ERRO: ficheiro fixo não encontrado. Nova tentativa em {retry} min (dentro da tolerância).")
+                    return
+            else:
+                available = available_media(resolve_path(BASE_DIR, cfg.get("random_folder", "")), cfg.get("fixed_file", ""))
+                if not available:
+                    self.post_log(f"Aleatório: não existem ficheiros disponíveis. Nova tentativa em {retry} min (dentro da tolerância).")
+                    return
+                selected = random.choice(available)
+
+            if not self._prepare_screen():
+                self.notify("Ecrã bloqueado", f"Horário {slot.get('time')}: o Windows pede o PIN. Nova tentativa em {retry} min.")
+                self.post_log("ERRO: o ecrã do Windows está bloqueado (pede PIN/palavra-passe). "
+                              f"Nova tentativa em {retry} min. Veja Definições > Contas > Opções de início de sessão.")
+                return
+
+            self.post_log(f"Conteúdo escolhido: {selected.name}")
+            ok, message = self.whatsapp.publicar_status(selected)
+            self.post_log(message)
+
+            if not ok:
+                if self.whatsapp.send_clicked:
+                    self.notify("Publicação por confirmar", f"Horário {slot.get('time')}: verifique o Status no WhatsApp.")
+                    self.scheduler_state.mark_unconfirmed(date_text, index)
+                    self.post_log("ATENÇÃO: 'Send' foi clicado mas a publicação não foi confirmada. "
+                                  "Este horário NÃO será repetido hoje. Verifique o Status no WhatsApp.")
+                else:
+                    self.post_log(f"Falhou antes do envio. Nova tentativa em {retry} min (dentro da tolerância).")
+                    self.notify("Falha ao publicar", f"Horário {slot.get('time')}: {message} Nova tentativa em {retry} min.")
+                return
+
+            self.scheduler_state.mark_done(date_text, index)
+            self.notify("Status publicado", f"{slot.get('time')} · {mode}: {selected.name}")
+            if mode == "Aleatório":
+                try:
+                    destination = move_to_published(selected, self._published_folder(cfg))
+                    self.post_log(f"Aleatório movido para Publicados: {destination.name}")
+                except Exception as exc:
+                    self.post_log(f"Publicação confirmada, mas erro ao mover: {exc}")
+            else:
+                self.post_log("Publicação fixa confirmada. O ficheiro permanece disponível para o próximo dia.")
+            self.post_refresh()
+        finally:
+            self.publishing = False
+
+    # ---------------------------------------------------------------- Publicação manual
+    def _can_publish_manually(self, allow_running=False):
+        if self.running and not allow_running:
+            self.log_message("Pare o agendamento antes de publicar manualmente (botão no Painel)."); return False
+        if self.publishing:
+            self.log_message("Já existe uma publicação em curso. Aguarde."); return False
+        return True
+
+    def publish_fixed_now(self, allow_running=False):
+        if not self._can_publish_manually(allow_running): return
+        selected = Path(self.fixed_entry.get().strip())
+        if not self.fixed_entry.get().strip() or not selected.exists():
+            self.log_message("Não existe um ficheiro fixo válido. Escolha-o em Conteúdos."); return
+        self.log_message(f"Publicação manual fixa: {selected.name}")
+        self.publishing = True
+        threading.Thread(target=self.manual_fixed_worker, args=(selected,), daemon=True).start()
+
+    def manual_fixed_worker(self, selected):
+        try:
+            if not self._prepare_screen():
+                self.post_log("ERRO: o ecrã do Windows está bloqueado. Não foi possível publicar.")
+                self.notify("Ecrã bloqueado", "O Windows pede o PIN. Não foi possível publicar."); return
+            ok, message = self.whatsapp.publicar_status(selected); self.post_log(message)
+            if ok:
+                self.post_log("Publicação fixa confirmada. O ficheiro continua disponível.")
+                self.notify("Status publicado", f"Fixo: {selected.name}")
+            else:
+                self.notify("Falha ao publicar", str(message))
+        except Exception as exc:
+            self.post_log(f"Erro na publicação manual: {exc}")
+        finally:
+            self.publishing = False
+
+    def publish_random_now(self):
+        if not self._can_publish_manually(): return
+        available = available_media(resolve_path(BASE_DIR, self.random_entry.get().strip()), self.fixed_entry.get().strip())
+        if not available: self.log_message("Não existem aleatórios disponíveis."); return
+        selected = random.choice(available); self.log_message(f"Publicação manual aleatória: {selected.name}")
+        published = self._published_folder({"published_folder": self.published_entry.get().strip()})
+        self.publishing = True
+        threading.Thread(target=self.manual_worker, args=(selected, published), daemon=True).start()
+
+    def manual_worker(self, selected, published):
+        try:
+            if not self._prepare_screen():
+                self.post_log("ERRO: o ecrã do Windows está bloqueado. Não foi possível publicar.")
+                self.notify("Ecrã bloqueado", "O Windows pede o PIN. Não foi possível publicar."); return
+            ok, message = self.whatsapp.publicar_status(selected); self.post_log(message)
+            if not ok:
+                if self.whatsapp.send_clicked:
+                    self.post_log("ATENÇÃO: 'Send' foi clicado mas sem confirmação. O ficheiro NÃO foi movido; verifique o Status.")
+                return
+            self.notify("Status publicado", f"Aleatório: {selected.name}")
+            try:
+                destination = move_to_published(selected, published)
+                self.post_log(f"Manual confirmado e movido para Publicados: {destination.name}")
+            except Exception as exc:
+                self.post_log(f"Publicação confirmada, mas erro ao mover: {exc}")
+            self.post_refresh()
+        except Exception as exc:
+            self.post_log(f"Erro na publicação manual: {exc}")
+        finally:
+            self.publishing = False
+
+    # ---------------------------------------------------------------- Energia
+    def next_wake_time(self, now):
+        cfg = self.sched_cfg
+        lead = timedelta(minutes=max(1, int(cfg.get("wake_lead_minutes", 3))))
+        best = None
+        for offset in (0, 1):
+            day = now + timedelta(days=offset)
+            date_text = day.strftime("%Y-%m-%d")
+            for i, slot in enumerate(cfg.get("slots", [])[:3]):
+                if not slot.get("enabled"): continue
+                try: when = self._slot_datetime(slot, day) - lead
+                except Exception: continue
+                if when <= now + timedelta(seconds=5): continue
+                if self.scheduler_state.finished(date_text, i): continue
+                if best is None or when < best: best = when
+        return best
+
+    def awake_needed(self, now):
+        """True perto de um horário pendente (lead antes até ao fim da tolerância) ou a publicar."""
+        if self.publishing: return True
+        cfg = self.sched_cfg
+        lead = timedelta(minutes=max(1, int(cfg.get("wake_lead_minutes", 3))))
+        grace = timedelta(minutes=max(1, int(cfg.get("grace_minutes", 10))))
+        # Publicação de teste marcada (funciona mesmo com o agendamento parado)
+        if self.test_publish_at is not None and self.test_publish_at - lead <= now: return True
+        if not self.running: return False
+        date_text = now.strftime("%Y-%m-%d")
+        for i, slot in enumerate(cfg.get("slots", [])[:3]):
+            if not slot.get("enabled"): continue
+            try: start = self._slot_datetime(slot, now)
+            except Exception: continue
+            if start - lead <= now < start + grace and not self.scheduler_state.finished(date_text, i):
+                return True
+        return False
+
+    def manage_power(self, now):
+        """Chamado a cada 0,5 s na thread principal."""
+        mode = self.sched_cfg.get("energy_mode", "always_on")
+        needed = self.awake_needed(now)
+
+        if mode == "always_on":
+            # Com o agendamento activo e ligado à corrente, o PC nunca suspende sozinho.
+            power.set_keep_awake(needed or (self.running and power.on_ac_power()), display=needed)
+        else:
+            power.set_keep_awake(needed, display=needed)
+
+        if needed and not self.was_needed:
+            power.nudge_display()  # acender o ecrã antes do horário
+        self.was_needed = needed
+
+        # Temporizador de acordar (só no modo suspender e acordar, ou durante um teste)
+        target = None
+        if self.running and mode == "sleep_wake":
+            target = self.next_wake_time(now)
+        if self.test_wake_at is not None and (target is None or self.test_wake_at < target):
+            target = self.test_wake_at
+        if target is None:
+            self.wake.cancel()
+        elif target != self.wake.target:
+            ok, message = self.wake.set(target)
+            if message and not self.wake_warning_shown:
+                self.log_message(message); self.wake_warning_shown = True
+
+        # Teste de publicação
+        if self.test_publish_at is not None and now >= self.test_publish_at:
+            planned, self.test_publish_at = self.test_publish_at, None
+            if (now - planned).total_seconds() > 120:
+                msg = (f"Teste NÃO executado: estava marcado para as {planned:%H:%M:%S}, mas o PC estava suspenso "
+                       f"e só voltou às {now:%H:%M:%S}. No modo «Sempre ligado» não use Suspender.")
+                self.log_message("TESTE FALHOU: " + msg)
+                self.notify("Teste falhou", msg)
+            else:
+                self.log_message("TESTE: hora da publicação de teste.")
+                self.publish_fixed_now(allow_running=True)
+
+        # Voltar a suspender (só no modo suspender e acordar)
+        if self.woken_at is not None:
+            if mode != "sleep_wake" or (now - self.woken_at) > timedelta(minutes=30):
+                self.woken_at = None
+            elif (not needed and self.sched_cfg.get("resleep_after_publish", True)
+                  and power.idle_seconds() >= int(self.sched_cfg.get("resleep_idle_seconds", 120))):
+                self.woken_at = None
+                self.log_message("Horário concluído e ninguém a usar o PC: a voltar a suspender.")
+                self.after(2000, power.suspend)
+
+    def on_wake(self, target, resumed):
+        now = datetime.now()
+        late = (now - target).total_seconds() if target else 9999
+        on_time = resumed and late <= 60
+        if self.test_wake_at is not None and target == self.test_wake_at:
+            self.test_wake_at = None
+            if on_time:
+                self.log_message(f"TESTE OK: o PC acordou sozinho às {now:%H:%M:%S}.")
+                self.notify("Teste OK", f"O PC acordou sozinho às {now:%H:%M:%S}.")
+                self.log_message("TESTE: ecrã BLOQUEADO — reveja as opções de início de sessão."
+                                 if power.session_locked() else "TESTE: ecrã desbloqueado. Tudo pronto.")
+            elif resumed:
+                self.log_message(f"TESTE FALHOU: o PC NÃO acordou sozinho às {target:%H:%M:%S}; só reagiu quando foi "
+                                 f"acordado manualmente às {now:%H:%M:%S}. Use o modo «Sempre ligado».")
+                self.notify("Teste falhou", "O PC não acordou sozinho. Use o modo «Sempre ligado».")
+            else:
+                self.log_message("TESTE: o temporizador disparou, mas o PC não estava suspenso. Suspenda-o antes da hora indicada.")
+            power.nudge_display()
+            return
+        if on_time:
+            self.woken_at = now
+            power.nudge_display()
+            self.log_message(f"PC acordado da suspensão para o horário (acordar marcado às {target:%H:%M}).")
+
+    def test_wake(self):
+        self.test_wake_at = (datetime.now() + timedelta(minutes=2)).replace(microsecond=0)
+        self.log_message(f"TESTE: suspenda agora o PC. Deve acordar sozinho às {self.test_wake_at:%H:%M:%S}.")
+        messagebox.showinfo(
+            "Teste activado",
+            f"Suspenda agora o PC (Iniciar > Energia > Suspender).\n\n"
+            f"Ele deve acordar sozinho às {self.test_wake_at:%H:%M:%S}. O resultado fica no Histórico.",
+        )
+
+    def test_publish(self):
+        if self.publishing:
+            self.log_message("Já existe uma publicação em curso. Aguarde."); return
+        if not self.fixed_entry.get().strip() or not Path(self.fixed_entry.get().strip()).exists():
+            self.log_message("TESTE: escolha primeiro o conteúdo fixo em Conteúdos."); return
+        self.test_publish_at = (datetime.now() + timedelta(minutes=3)).replace(microsecond=0)
+        self.log_message(f"TESTE: publicação do conteúdo fixo marcada para as {self.test_publish_at:%H:%M:%S}.")
+        messagebox.showinfo(
+            "Teste activado",
+            f"A publicação de teste vai acontecer às {self.test_publish_at:%H:%M:%S}.\n\n"
+            "• Deixe o portátil ligado à corrente.\n"
+            "• Pode fechar a tampa.\n"
+            "• NÃO use Iniciar > Energia > Suspender.\n\n"
+            "Quando terminar aparece uma notificação junto ao relógio e o resultado fica no Histórico.",
+        )
+
+    def configure_windows(self):
+        mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
+        what = ("• ligado à corrente: o PC deixa de suspender e de hibernar;\n"
+                "• ligado à corrente: fechar a tampa deixa de suspender;\n"
+                "• o ecrã apaga-se após 5 minutos;\n") if mode == "always_on" else \
+               "• permitir que o programa acorde o PC da suspensão;\n"
+        if not messagebox.askyesno("Configurar Windows", "Isto vai:\n" + what +
+                                   "• tentar desligar o pedido de PIN ao acordar.\n\nNa bateria o PC continua a funcionar como sempre.\n\nContinuar?"):
+            return
+        self.log_message("A configurar o Windows...")
+
+        def worker():
+            failed_required = False
+            for description, ok, detail, required in power.configure_windows(mode):
+                if ok: self.post_log(f"OK: {description}")
+                elif required:
+                    failed_required = True
+                    self.post_log(f"FALHOU: {description}" + (f" ({detail})" if detail else ""))
+                else:
+                    self.post_log(f"Ignorado (precisa de administrador, não é obrigatório): {description}")
+            self.post_log("Concluído." if not failed_required else
+                          "Algumas definições falharam. Mande uma fotografia do Histórico para análise.")
+            self.post_log("Confirme em Definições > Contas > Opções de início de sessão que "
+                          "«Se tiver saído, quando deverá o Windows pedir que inicie a sessão novamente?» está em «Nunca».")
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---------------------------------------------------------------- Bandeja
+    def _apply_start_hidden(self):
+        if self.start_hidden: self.hide_to_tray()
+
+    def process_action_queue(self):
+        try:
+            while True:
+                action = self.action_queue.get_nowait()
+                if action == "show": self.show_from_tray()
+                elif action == "toggle": self.toggle_scheduler()
+                elif action == "fixed": self.publish_fixed_now()
+                elif action == "random": self.publish_random_now()
+                elif action == "exit": self.exit_app()
+        except queue.Empty:
+            pass
+
+    def hide_to_tray(self):
+        self.withdraw(); self.tray.set_scheduler_state(self.running)
+
+    def show_from_tray(self):
+        self.deiconify(); self.state("normal"); self.lift(); self.focus_force()
+        self.after(300, self._apply_taskbar_icon)
+
+    def close(self):
+        if self.exit_requested: return
+        self.log_message("Janela fechada: o programa continua activo na bandeja do sistema.")
+        self.hide_to_tray()
+
+    def exit_app(self):
+        if self.exit_requested: return
+        self.exit_requested = True
+        self.running = False
+        try: self.wake.stop()
+        except Exception: pass
+        try: power.set_keep_awake(False)
+        except Exception: pass
+        try: self.tray.stop()
+        except Exception: pass
+        self.destroy()
+
+    def tick(self):
+        if self.exit_requested: return
+        self.process_action_queue()
+        if self.exit_requested: return
+        self.process_ui_queue()
+        try: self.manage_power(datetime.now())
+        except Exception as exc: self.log_message(f"Erro na gestão de energia: {exc}")
+        self.tick_count += 1
+        if self.tick_count % 4 == 0:  # a cada 2 s
+            try: self.refresh()
+            except Exception: pass
+        try: self.tray.set_scheduler_state(self.running)
+        except Exception: pass
+        self.after(500, self.tick)

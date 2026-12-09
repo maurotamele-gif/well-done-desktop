@@ -1,0 +1,30 @@
+{
+    "fixed_file": "",
+    "random_folder": "Conteudos/Aleatorios",
+    "published_folder": "Publicados",
+    "slots": [
+        {
+            "enabled": true,
+            "time": "08:00",
+            "mode": "Fixo"
+        },
+        {
+            "enabled": true,
+            "time": "13:00",
+            "mode": "Aleatório"
+        },
+        {
+            "enabled": true,
+            "time": "18:00",
+            "mode": "Aleatório"
+        }
+    ],
+    "start_with_windows": false,
+    "auto_start_scheduler": true,
+    "grace_minutes": 10,
+    "retry_minutes": 2,
+    "wake_enabled": true,
+    "wake_lead_minutes": 3,
+    "resleep_after_publish": true,
+    "resleep_idle_seconds": 120
+}
