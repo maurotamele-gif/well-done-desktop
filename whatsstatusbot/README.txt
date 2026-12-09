@@ -1,4 +1,11 @@
-WhatsStatusBot v1.12.0 — Well Done | Status do WhatsApp
+WhatsStatusBot v1.13.0 — Well Done | Status do WhatsApp
+
+NOVO NA v1.13.0
+- SUSPENDER DEPOIS DE PUBLICAR: 2 minutos depois de cada publicação agendada, se ninguém estiver
+  a usar o PC, avisa («suspende em 30 segundos») e suspende. Mexer no rato cancela. Não suspende
+  se faltar pouco para outro horário ou se houver horários por recuperar. Opção em Energia.
+  Os lembretes da Central (15 e 5 min antes) avisam para ligar o portátil no horário seguinte.
+
 
 NOVO NA v1.12.0
 - CORRIGIDO: as actualizações automáticas descarregavam mas o instalador não corria

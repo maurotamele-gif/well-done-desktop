@@ -27,7 +27,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.13.0"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -277,6 +277,8 @@ class App(ctk.CTk):
 
         # Energia
         self.woken_at = None
+        self.suspend_after = None    # depois de publicar: a partir de quando pode suspender
+        self.suspend_at = None       # contagem final (30 s) antes de suspender
         self.test_wake_at = None
         self.test_publish_at = None
         self.was_needed = False
@@ -644,7 +646,8 @@ class App(ctk.CTk):
         self.energy_text = label(c1, "", 12.5, "muted", wraplength=760, justify="left")
         self.energy_text.pack(anchor="w", padx=18, pady=(10, 8))
         self.resleep_var = ctk.BooleanVar(value=self.cfg.get("resleep_after_publish", True))
-        self.resleep_switch = switch(c1, "Voltar a suspender depois de publicar", self.resleep_var, self.save_ui)
+        self.resleep_switch = switch(c1, "Suspender o PC 2 minutos depois de publicar (se ninguém o estiver a usar)",
+                                     self.resleep_var, self.save_ui)
         self.resleep_switch.pack(anchor="w", padx=18, pady=(0, 16))
 
         c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 28))
@@ -926,19 +929,16 @@ class App(ctk.CTk):
     def update_energy_texts(self):
         mode = ENERGY_MODES.get(self.energy_var.get(), "always_on")
         if mode == "always_on":
-            text = ("Ligado à corrente, o PC não suspende — nem com a tampa fechada. O ecrã apaga-se sozinho e "
+            text = ("Ligado à corrente, o PC não suspende sozinho — nem com a tampa fechada. O ecrã apaga-se e "
                     "o programa acende-o só para publicar. Na bateria o PC funciona normalmente.\n"
-                    "Uso diário: deixe o portátil ligado à corrente e NÃO use Iniciar > Energia > Suspender.")
+                    "Com a opção abaixo, o PC suspende 2 minutos depois de cada publicação. Este PC não acorda sozinho: "
+                    "a Central avisa no WhatsApp 15 e 5 minutos antes do horário seguinte para o ligar, e se ligar mais "
+                    "tarde o programa publica o que ficou para trás.")
         else:
             text = ("O programa acorda o PC da suspensão 3 minutos antes de cada horário e volta a suspendê-lo depois. "
                     "Só funciona em PCs com suspensão S3 — veja «Este PC» acima.")
         self.energy_text.configure(text=text)
-        if mode == "sleep_wake":
-            self.resleep_switch.pack(anchor="w", padx=18, pady=(0, 16), after=self.energy_text)
-            self.energy_text.pack_configure(pady=(10, 8))
-        else:
-            self.resleep_switch.pack_forget()
-            self.energy_text.pack_configure(pady=(10, 16))
+        self.energy_text.pack_configure(pady=(10, 8))
         self.test_wake_btn.configure(state="normal" if mode == "sleep_wake" else "disabled")
 
     def _detect_standby(self):
@@ -1208,6 +1208,7 @@ class App(ctk.CTk):
                 elif kind == "wa": self.on_whatsapp_state(value)
                 elif kind == "gestao": self.update_gestao_status(*value)
                 elif kind == "central": self.on_central_state(*value)
+                elif kind == "published_slot": self.schedule_suspend()
         except queue.Empty:
             pass
 
@@ -1562,6 +1563,7 @@ class App(ctk.CTk):
             self.rotation.confirm(date_text, rot_idx)
             self.record(slot.get("time"), kind_label, selected, "ok")
             self.post_toast(f"Status das {slot.get('time')} publicado: {selected.name}")
+            self.ui_queue.put(("published_slot", None))
             self.wa_notify("published", "Status do WhatsApp publicado", f"{slot.get('time')} · {kind_label} · {selected.name}")
             self.notify("Status publicado", f"{slot.get('time')} · {mode}{' · ' + fixed_label if fixed_label else ''}: {selected.name}")
             if mode == "Aleatório":
@@ -1738,15 +1740,40 @@ class App(ctk.CTk):
                 self.log_message("TESTE: hora da publicação de teste.")
                 self.publish_fixed_now(allow_running=True, kind="Teste")
 
-        # Voltar a suspender (só no modo suspender e acordar)
-        if self.woken_at is not None:
-            if mode != "sleep_wake" or (now - self.woken_at) > timedelta(minutes=30):
-                self.woken_at = None
-            elif (not needed and self.sched_cfg.get("resleep_after_publish", True)
-                  and power.idle_seconds() >= int(self.sched_cfg.get("resleep_idle_seconds", 120))):
-                self.woken_at = None
-                self.log_message("Horário concluído e ninguém a usar o PC: a voltar a suspender.")
-                self.after(2000, power.suspend)
+        # Suspender depois de publicar
+        self.manage_suspend(now, needed)
+
+    def schedule_suspend(self):
+        """Chamado depois de uma publicação agendada com sucesso."""
+        if self.sched_cfg.get("resleep_after_publish", True):
+            self.suspend_after = datetime.now() + timedelta(minutes=2)
+            self.suspend_at = None
+            self.log_message("Publicado. Se ninguém usar o PC, ele suspende dentro de 2 minutos.")
+
+    def manage_suspend(self, now, needed):
+        if self.suspend_at is not None:
+            if now < self.suspend_at:
+                if power.idle_seconds() < 5:  # mexeu no rato/teclado durante a contagem
+                    self.suspend_at = self.suspend_after = None
+                    self.log_message("Suspensão cancelada: o PC está a ser usado.")
+                    self.toast("Suspensão cancelada.", "info")
+                return
+            self.suspend_at = self.suspend_after = None
+            if self.publishing or needed:
+                return
+            self.log_message("A suspender o PC (publicação concluída e ninguém a usá-lo).")
+            self.after(500, power.suspend)
+            return
+        if self.suspend_after is None or now < self.suspend_after:
+            return
+        if not self.sched_cfg.get("resleep_after_publish", True) or now - self.suspend_after > timedelta(minutes=30):
+            self.suspend_after = None  # opção desligada, ou o PC esteve sempre a ser usado
+            return
+        if self.publishing or needed or power.idle_seconds() < 90:
+            return  # espera: outro horário perto, a publicar, ou alguém a usar o PC
+        self.suspend_at = now + timedelta(seconds=30)
+        self.toast("O PC vai suspender em 30 segundos. Mexa no rato para cancelar.", "warn", 30000)
+        self.notify("A suspender o PC", "Status publicado. O PC suspende em 30 segundos — mexa no rato para cancelar.")
 
     def on_wake(self, target, resumed):
         now = datetime.now()
