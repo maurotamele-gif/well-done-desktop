@@ -14,6 +14,12 @@ DEFAULT_CONFIG = {
     "publish_days": [0, 1, 2, 3, 4, 5],
     # Procurar e instalar actualizações do GitHub automaticamente.
     "auto_update": True,
+    # Avisos por WhatsApp através da Gestão (chave guardada cifrada com o Windows)
+    "gestao_url": "https://well-done-gestao-production.up.railway.app",
+    "gestao_key_protected": "",
+    "notify_published": True,
+    "notify_failed": True,
+    "notify_summary": True,
     "random_folder": "Conteudos/Aleatorios",
     "published_folder": "Publicados",
     "slots": [

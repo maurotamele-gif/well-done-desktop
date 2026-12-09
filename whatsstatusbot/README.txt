@@ -1,4 +1,13 @@
-WhatsStatusBot v1.10.0 — Well Done | Status do WhatsApp
+WhatsStatusBot v1.11.0 — Well Done | Status do WhatsApp
+
+NOVO NA v1.11.0
+- AVISOS POR WHATSAPP através da Gestão (a mesma ligação da Central de Publicações):
+  status publicado, horário falhado (com o motivo) e resumo do dia.
+  Página «Avisos»: endereço da Gestão + chave de integração (GESTAO_KEY da Central no Railway),
+  guardada cifrada com o Windows. Botão «Enviar aviso de teste».
+  Destinatários: Gestão → Administração → Avisos WhatsApp, tipos «Central: publicação feita com
+  sucesso» e «Central: publicação falhou ou ficou parcial».
+
 
 NOVO NA v1.10.0 (versão PRO)
 - Mensagens de confirmação no canto (como na Central e na Gestão) em todas as acções.

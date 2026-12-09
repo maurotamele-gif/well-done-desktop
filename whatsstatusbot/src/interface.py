@@ -12,7 +12,7 @@ from pathlib import Path
 import customtkinter as ctk
 from tkinter import messagebox
 
-from src import dialogs, power, theme, updater
+from src import dialogs, gestao, power, theme, updater
 from src.config import load_config, save_config
 from src.detector import list_media
 from src.history import RESULT_LABELS, PublicationLog
@@ -27,7 +27,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.11.0"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -345,7 +345,8 @@ class App(ctk.CTk):
         self.nav = {}
         groups = [("Principal", [("painel", "Painel", "home"), ("conteudos", "Conteúdos", "photo"),
                                  ("agenda", "Agenda", "calendar"), ("historico", "Histórico", "history")]),
-                  ("Sistema", [("energia", "Energia", "power"), ("actualizacoes", "Actualizações", "download")])]
+                  ("Sistema", [("avisos", "Avisos", "send"), ("energia", "Energia", "power"),
+                               ("actualizacoes", "Actualizações", "download")])]
         for title, items in groups:
             label(side, title.upper(), 10.5, "faint", semi=True).pack(anchor="w", padx=26, pady=(14, 4))
             for key, text, icon in items:
@@ -367,7 +368,7 @@ class App(ctk.CTk):
         main = ctk.CTkFrame(self, fg_color=C["bg"], corner_radius=0)
         main.grid(row=0, column=2, sticky="nsew")
         self.pages = {}
-        for key in ("painel", "conteudos", "agenda", "historico", "energia", "actualizacoes"):
+        for key in ("painel", "conteudos", "agenda", "historico", "avisos", "energia", "actualizacoes"):
             page = ctk.CTkScrollableFrame(main, fg_color=C["bg"], corner_radius=0,
                                           scrollbar_button_color=C["surface3"], scrollbar_button_hover_color=C["line_strong"])
             self.pages[key] = page
@@ -378,6 +379,7 @@ class App(ctk.CTk):
         self._build_historico(self.pages["historico"])
         self._build_energia(self.pages["energia"])
         self._build_actualizacoes(self.pages["actualizacoes"])
+        self._build_avisos(self.pages["avisos"])
 
         self.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -646,6 +648,116 @@ class App(ctk.CTk):
         label(r, "Só para o modo «Suspender e acordar»: suspenda o PC logo a seguir.", 12.5, "muted",
               wraplength=460, justify="left").pack(side="left", padx=12)
 
+    # ---- Avisos (WhatsApp através da Gestão) ----
+    def _build_avisos(self, page):
+        self._page_header(page, "Avisos", "Receba no WhatsApp o resultado das publicações, através da Gestão.", [
+            dict(text="Enviar aviso de teste", command=self.test_gestao_notify, kind="primary"),
+            dict(text="Guardar", command=self.save_gestao),
+        ])
+        c = card(page); c.pack(fill="x", padx=28)
+        card_header(c, "Ligação à Gestão",
+                    "É a mesma ligação que a Central de Publicações usa. A chave de integração é a variável "
+                    "GESTAO_KEY da Central (ou AUTOMATOR_SHARED_KEY da Gestão) no Railway. Fica guardada cifrada neste PC.")
+        r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 8))
+        label(r, "Endereço", 13, "muted", semi=True, width=110, anchor="w").pack(side="left")
+        self.gestao_url_entry = entry(r, placeholder_text=gestao.DEFAULT_URL); self.gestao_url_entry.pack(side="left", fill="x", expand=True)
+        r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(0, 8))
+        label(r, "Chave", 13, "muted", semi=True, width=110, anchor="w").pack(side="left")
+        self.gestao_key_entry = entry(r, show="•"); self.gestao_key_entry.pack(side="left", fill="x", expand=True)
+        r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(fill="x", padx=18, pady=(4, 16))
+        self.gestao_badge = badge(r, "Por configurar", "muted"); self.gestao_badge.pack(side="left")
+        self.gestao_text = label(r, "", 12.5, "muted", wraplength=640, justify="left"); self.gestao_text.pack(side="left", padx=10)
+
+        c2 = card(page); c2.pack(fill="x", padx=28, pady=(16, 0))
+        card_header(c2, "Quando avisar")
+        self.notify_ok_var = ctk.BooleanVar(value=self.cfg.get("notify_published", True))
+        self.notify_fail_var = ctk.BooleanVar(value=self.cfg.get("notify_failed", True))
+        self.notify_summary_var = ctk.BooleanVar(value=self.cfg.get("notify_summary", True))
+        switch(c2, "Cada status publicado", self.notify_ok_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
+        switch(c2, "Quando um horário falha ou fica por publicar (com o motivo)", self.notify_fail_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 8))
+        switch(c2, "Resumo do dia (depois do último horário)", self.notify_summary_var, self.save_ui).pack(anchor="w", padx=18, pady=(0, 16))
+
+        c3 = card(page); c3.pack(fill="x", padx=28, pady=(16, 28))
+        card_header(c3, "Quem recebe",
+                    "Os números escolhem-se na Gestão: Administração → Avisos WhatsApp. Cada contacto recebe os avisos dos tipos "
+                    "«Central: publicação feita com sucesso» (status publicado e resumo sem falhas) e "
+                    "«Central: publicação falhou ou ficou parcial» (falhas e resumo com falhas).")
+
+    def _gestao_key(self):
+        return gestao.unprotect(self.cfg.get("gestao_key_protected", ""))
+
+    def _gestao_url(self):
+        return (self.cfg.get("gestao_url") or gestao.DEFAULT_URL).strip()
+
+    def update_gestao_status(self, ok=None, message=""):
+        if not self._gestao_key():
+            set_badge(self.gestao_badge, "Por configurar", "muted")
+            self.gestao_text.configure(text="Cole a chave de integração e carregue em Guardar.")
+            return
+        if ok is None:
+            set_badge(self.gestao_badge, "Configurado", "info")
+            self.gestao_text.configure(text="Chave guardada. Use «Enviar aviso de teste» para confirmar.")
+        else:
+            set_badge(self.gestao_badge, "A funcionar" if ok else "Erro", "ok" if ok else "bad")
+            self.gestao_text.configure(text=message)
+
+    def save_gestao(self):
+        url = self.gestao_url_entry.get().strip() or gestao.DEFAULT_URL
+        if not url.startswith("https://"):
+            self.toast("O endereço da Gestão tem de começar por https://", "bad"); return
+        key = self.gestao_key_entry.get().strip()
+        self.cfg["gestao_url"] = url.rstrip("/")
+        if key:
+            self.cfg["gestao_key_protected"] = gestao.protect(key)
+            self.gestao_key_entry.delete(0, "end")
+            self.gestao_key_entry.configure(placeholder_text="•••••••• (chave guardada — escreva outra para substituir)")
+        self.save_ui(quiet=True)
+        self.update_gestao_status()
+        self.toast("Ligação à Gestão guardada.")
+
+    def test_gestao_notify(self):
+        if self.gestao_key_entry.get().strip() or self.gestao_url_entry.get().strip() != self._gestao_url():
+            self.save_gestao()
+        if not self._gestao_key():
+            self.toast("Cole primeiro a chave de integração e carregue em Guardar.", "warn"); return
+        self.toast("A enviar aviso de teste…", "info")
+        url, key = self._gestao_url(), self._gestao_key()
+
+        def worker():
+            ok, msg = gestao.send(url, key, gestao.EVENT_OK, "Teste do WhatsStatusBot",
+                                  f"Se recebeu esta mensagem, os avisos do WhatsStatusBot estão a funcionar. ({datetime.now():%d/%m %H:%M})")
+            self.post_log(f"Avisos: {msg}")
+            self.post_toast(msg, "ok" if ok else "bad", 7000)
+            self.ui_queue.put(("gestao", (ok, msg)))
+        threading.Thread(target=worker, daemon=True, name="WhatsStatusGestaoTest").start()
+
+    def wa_notify(self, kind, title, body=""):
+        """Aviso por WhatsApp através da Gestão. Nunca deixa um erro aqui afectar a publicação."""
+        try:
+            self._wa_notify(kind, title, body)
+        except Exception as exc:
+            register_error(f"wa_notify: {exc}")
+
+    def _wa_notify(self, kind, title, body=""):
+        """kind: published | failed | summary_ok | summary_fail"""
+        cfg = self.cfg
+        if not self._gestao_key():
+            return
+        if kind == "published" and not cfg.get("notify_published", True): return
+        if kind == "failed" and not cfg.get("notify_failed", True): return
+        if kind.startswith("summary") and not cfg.get("notify_summary", True): return
+        event = gestao.EVENT_FAIL if kind in ("failed", "summary_fail") else gestao.EVENT_OK
+        url, key = self._gestao_url(), self._gestao_key()
+
+        def worker():
+            ok, msg = gestao.send(url, key, event, title, body)
+            if not ok:
+                time.sleep(60)  # uma nova tentativa (ex.: Internet em baixo por momentos)
+                ok, msg = gestao.send(url, key, event, title, body)
+            self.post_log(f"Aviso WhatsApp ({title}): {msg}")
+            self.ui_queue.put(("gestao", (ok, msg)))
+        threading.Thread(target=worker, daemon=True, name="WhatsStatusGestaoNotify").start()
+
     # ---- Actualizações ----
     def _build_actualizacoes(self, page):
         self._page_header(page, "Actualizações", "O programa procura versões novas no GitHub e instala-as sozinho.", [
@@ -831,8 +943,8 @@ class App(ctk.CTk):
 
     # ---------------------------------------------------------------- Atalhos e erros
     def _bind_shortcuts(self):
-        """Como na Central: Ctrl+S guarda, Ctrl+1…6 muda de página, F5 actualiza."""
-        order = ["painel", "conteudos", "agenda", "historico", "energia", "actualizacoes"]
+        """Como na Central: Ctrl+S guarda, Ctrl+1…7 muda de página, F5 actualiza."""
+        order = ["painel", "conteudos", "agenda", "historico", "avisos", "energia", "actualizacoes"]
         self.bind_all("<Control-s>", lambda _e: (self.save_ui(), "break")[1])
         self.bind_all("<Control-S>", lambda _e: (self.save_ui(), "break")[1])
         for i, key in enumerate(order, start=1):
@@ -914,12 +1026,15 @@ class App(ctk.CTk):
             self.record(slot.get("time"), kind, "", "missed", reason)
             self.log_message(f"ATENÇÃO: o horário das {slot.get('time')} não foi publicado. {reason}")
             self.notify("Horário não publicado", f"{slot.get('time')}: {reason}")
+            self.wa_notify("failed", "Status do WhatsApp NÃO publicado", f"{slot.get('time')} · {kind}\nMotivo: {reason}")
             self.toast(f"O horário das {slot.get('time')} não foi publicado. Veja o Histórico.", "bad", 8000)
         if enabled and last_end and now >= last_end and not self.publishing:
             if not self.scheduler_state.flag(date_text, "summary"):
                 text = f"Hoje: {ok_count} de {enabled} status publicados."
                 self.log_message("Resumo do dia — " + text)
                 self.notify("Resumo do dia", text + (" Tudo certo." if ok_count == enabled else " Veja o Histórico."))
+                self.wa_notify("summary_ok" if ok_count == enabled else "summary_fail", "Resumo do dia — Status do WhatsApp",
+                               text + (" Tudo certo." if ok_count == enabled else " Veja o Histórico no WhatsStatusBot."))
 
     def toast(self, text, tone="ok", duration=3500):
         """Mensagem no canto (só na thread principal)."""
@@ -964,6 +1079,12 @@ class App(ctk.CTk):
             self.time_vars[i].set(slot.get("time", ["08:00", "13:00", "18:00"][i]))
             self.mode_vars[i].set(slot.get("mode", "Aleatório"))
         self.update_energy_texts()
+        self.gestao_url_entry.insert(0, self._gestao_url())
+        if self._gestao_key():
+            self.gestao_key_entry.configure(placeholder_text="•••••••• (chave guardada — escreva outra para substituir)")
+        else:
+            self.gestao_key_entry.configure(placeholder_text="Chave de integração (GESTAO_KEY)")
+        self.update_gestao_status()
 
     # ---------------------------------------------------------------- Registo
     def log_message(self, message):
@@ -1003,6 +1124,7 @@ class App(ctk.CTk):
                 elif kind == "history":
                     if self.pages["historico"].winfo_ismapped(): self.render_history()
                 elif kind == "wa": self.on_whatsapp_state(value)
+                elif kind == "gestao": self.update_gestao_status(*value)
         except queue.Empty:
             pass
 
@@ -1022,6 +1144,9 @@ class App(ctk.CTk):
         data.update({
             "publish_days": [i for i, v in enumerate(self.day_vars) if v.get()],
             "auto_update": bool(self.auto_update_var.get()),
+            "notify_published": bool(self.notify_ok_var.get()),
+            "notify_failed": bool(self.notify_fail_var.get()),
+            "notify_summary": bool(self.notify_summary_var.get()),
             "fixed_files": [e.get().strip() for e in self.fixed_entries],
             "saturday_file": "",
             "fixed_file": next((e.get().strip() for e in self.fixed_entries if e.get().strip()), ""),
@@ -1318,6 +1443,8 @@ class App(ctk.CTk):
                     self.scheduler_state.mark_unconfirmed(date_text, index)
                     self.rotation.confirm(date_text, rot_idx)  # provavelmente saiu: não repetir o mesmo vídeo
                     self.record(slot.get("time"), kind_label, selected, "unconfirmed", message)
+                    self.wa_notify("failed", "Status do WhatsApp por confirmar",
+                                   f"{slot.get('time')} · {kind_label} · {selected.name}\nO envio foi feito mas não confirmado. Verifique o Status no WhatsApp.")
                     self.post_log("ATENÇÃO: 'Send' foi clicado mas a publicação não foi confirmada. "
                                   "Este horário NÃO será repetido hoje. Verifique o Status no WhatsApp.")
                 else:
@@ -1330,6 +1457,7 @@ class App(ctk.CTk):
             self.rotation.confirm(date_text, rot_idx)
             self.record(slot.get("time"), kind_label, selected, "ok")
             self.post_toast(f"Status das {slot.get('time')} publicado: {selected.name}")
+            self.wa_notify("published", "Status do WhatsApp publicado", f"{slot.get('time')} · {kind_label} · {selected.name}")
             self.notify("Status publicado", f"{slot.get('time')} · {mode}{' · ' + fixed_label if fixed_label else ''}: {selected.name}")
             if mode == "Aleatório":
                 try:

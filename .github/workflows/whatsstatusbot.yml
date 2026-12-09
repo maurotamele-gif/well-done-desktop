@@ -51,6 +51,7 @@ jobs:
           --hidden-import win32timezone
           --hidden-import win32com.shell.shell
           --hidden-import pythoncom
+          --hidden-import win32crypt
           --exclude-module numpy
           --exclude-module cv2
           app.py

@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo   WhatsStatusBot v1.10.0 - Compilar o .exe
+echo   WhatsStatusBot v1.11.0 - Compilar o .exe
 echo ============================================
 echo.
 
@@ -37,6 +37,7 @@ echo [3/4] A compilar com PyInstaller...
     --hidden-import win32timezone ^
     --hidden-import win32com.shell.shell ^
     --hidden-import pythoncom ^
+    --hidden-import win32crypt ^
     --exclude-module numpy ^
     --exclude-module cv2 ^
     app.py
