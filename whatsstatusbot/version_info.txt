@@ -1,17 +1,17 @@
 # Detalhes do .exe (Propriedades > Detalhes). Gerado para o PyInstaller (--version-file).
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(1, 15, 0, 0), prodvers=(1, 15, 0, 0), mask=0x3f, flags=0x0, OS=0x40004,
+  ffi=FixedFileInfo(filevers=(1, 15, 1, 0), prodvers=(1, 15, 1, 0), mask=0x3f, flags=0x0, OS=0x40004,
                     fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('081604B0', [
       StringStruct('CompanyName', 'Well Done'),
       StringStruct('FileDescription', 'Well Done - WhatsStatusBot (Status do WhatsApp)'),
-      StringStruct('FileVersion', '1.15.0'),
+      StringStruct('FileVersion', '1.15.1'),
       StringStruct('InternalName', 'WhatsStatusBot'),
       StringStruct('LegalCopyright', 'Well Done - Grafica, Serigrafia & Gift Shop'),
       StringStruct('OriginalFilename', 'WhatsStatusBot.exe'),
       StringStruct('ProductName', 'Well Done WhatsStatusBot'),
-      StringStruct('ProductVersion', '1.15.0')])]),
+      StringStruct('ProductVersion', '1.15.1')])]),
     VarFileInfo([VarStruct('Translation', [0x0816, 1200])])
   ]
 )

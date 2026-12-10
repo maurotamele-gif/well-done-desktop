@@ -1,4 +1,10 @@
-WhatsStatusBot v1.15.0 — Well Done | Status do WhatsApp
+WhatsStatusBot v1.15.1 — Well Done | Status do WhatsApp
+
+NOVO NA v1.15.1
+- Mudar a cor (✦) ou o tema (☾) passa a ser imediato, como na Gestão: as cores são trocadas nos
+  elementos existentes (6x mais rápido) e a janela fica «congelada» durante a troca — sem ficar
+  em branco nem desenhar aos bocados.
+
 
 NOVO NA v1.15.0
 - Barra no topo com os mesmos botões da Gestão:

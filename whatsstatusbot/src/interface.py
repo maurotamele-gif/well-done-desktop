@@ -27,7 +27,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.15.0"
+APP_VERSION = "1.15.1"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -334,15 +334,18 @@ class App(ctk.CTk):
 
         # ---- Menu lateral ----
         side = ctk.CTkFrame(self, fg_color=C["side_bg"], corner_radius=0, width=244)
+        self.side_frame = side
         side.grid(row=0, column=0, sticky="ns")
         side.grid_propagate(False)
         side.pack_propagate(False)
-        ctk.CTkFrame(self, fg_color=C["side_line"], corner_radius=0, width=1).grid(row=0, column=1, sticky="ns")
+        self.side_sep = ctk.CTkFrame(self, fg_color=C["side_line"], corner_radius=0, width=1)
+        self.side_sep.grid(row=0, column=1, sticky="ns")
 
         brand = ctk.CTkFrame(side, fg_color="transparent")
         brand.pack(fill="x", padx=16, pady=(16, 10))
         tile = ctk.CTkFrame(brand, width=44, height=44, corner_radius=12, fg_color="#ffffff", border_width=1, border_color=C["line"])
         tile.pack(side="left"); tile.pack_propagate(False)
+        self.logo_tile = tile
         try:
             from PIL import Image
             logo = ctk.CTkImage(Image.open(ASSETS_DIR / "logo.png"), size=(38, 38))
@@ -444,10 +447,96 @@ class App(ctk.CTk):
         if sidebar: self.cfg["sidebar"] = sidebar
         if self.look_pop is not None:
             self.look_pop.destroy(); self.look_pop = None
-        self.rebuild_ui()
+        old = dict(C)
+        theme.apply_palette(self.cfg.get("accent", "red"), self.cfg.get("sidebar", "auto"))
+        try:
+            self.recolor_ui(old)       # rápido: troca só as cores
+            self.save_config_quiet()
+        except Exception as exc:
+            register_error(f"recolor_ui: {exc}")
+            self.rebuild_ui()          # plano B: redesenhar a janela
         what = (f"Cor de destaque: {theme.ACCENTS[accent]['name'].lower()}" if accent else
                 f"Menu lateral: {theme.SIDES[sidebar]['name'].lower()}")
         self.toast(what + ".")
+
+    # ---------------------------------------------------------------- Mudar cores sem reconstruir
+    COLOR_ATTRS = {
+        "_fg_color": "fg_color", "_border_color": "border_color", "_hover_color": "hover_color",
+        "_text_color": "text_color", "_text_color_disabled": "text_color_disabled",
+        "_placeholder_text_color": "placeholder_text_color", "_button_color": "button_color",
+        "_button_hover_color": "button_hover_color", "_progress_color": "progress_color",
+        "_checkmark_color": "checkmark_color", "_scrollbar_button_color": "scrollbar_button_color",
+        "_scrollbar_button_hover_color": "scrollbar_button_hover_color",
+        "_sb_fg_color": "fg_color", "_sb_selected_color": "selected_color",
+        "_sb_selected_hover_color": "selected_hover_color", "_sb_unselected_color": "unselected_color",
+        "_sb_unselected_hover_color": "unselected_hover_color", "_sb_text_color": "text_color",
+    }
+
+    def _freeze(self, frozen):
+        """Congela o desenho da janela (Windows) para a mudança aparecer de uma vez, sem piscar."""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+            hwnd = int(self.wm_frame(), 16)
+            user32.SendMessageW(hwnd, 0x000B, 0 if frozen else 1, 0)  # WM_SETREDRAW
+            if not frozen:
+                # RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW
+                user32.RedrawWindow(ctypes.c_void_p(hwnd), None, None, 0x4 | 0x400 | 0x1 | 0x80 | 0x100)
+        except Exception:
+            pass
+
+    def _recolor(self, widget, remap, skip=()):
+        """Troca as cores antigas pelas novas em todos os elementos (recursivo)."""
+        if widget in skip:
+            return
+        changes = {}
+        target = widget
+        if isinstance(widget, ctk.CTkScrollableFrame):
+            for attr, kw in (("_fg_color", "fg_color"),):
+                value = getattr(widget._parent_frame, attr, None)
+                if isinstance(value, (tuple, str)) and value in remap:
+                    changes[kw] = remap[value]
+            sb = getattr(widget, "_scrollbar", None)
+            if sb is not None:
+                for attr, kw in (("_button_color", "scrollbar_button_color"), ("_button_hover_color", "scrollbar_button_hover_color")):
+                    value = getattr(sb, attr, None)
+                    if isinstance(value, (tuple, str)) and value in remap:
+                        changes[kw] = remap[value]
+        elif isinstance(widget, ctk.CTkBaseClass) or isinstance(widget, ctk.CTk):
+            for attr, kw in self.COLOR_ATTRS.items():
+                value = getattr(widget, attr, None)
+                if isinstance(value, (tuple, str)) and value in remap:
+                    changes[kw] = remap[value]
+        if changes:
+            try: target.configure(**changes)
+            except Exception: pass
+        for child in widget.winfo_children():
+            self._recolor(child, remap, skip)
+
+    def recolor_ui(self, old):
+        """Aplica a nova paleta (já em C) aos elementos existentes. old = cópia de C antes da mudança."""
+        general, side = {}, {}
+        for key, new in C.items():
+            prev = old.get(key)
+            if prev is None or prev == new:
+                continue
+            (side if key.startswith("side_") else general).setdefault(prev, new)
+        side_map = {**general, **side}
+        self._freeze(True)
+        try:
+            self._recolor(self.side_frame, side_map, skip=(self.logo_tile,))
+            self._recolor(self.side_sep, side_map)
+            self._recolor(self.logo_tile, general)  # o contorno do logótipo usa as cores gerais
+            self._recolor(self, general, skip=(self.side_frame, self.side_sep))
+            for name, item in self.nav.items():
+                item.set_active(name == self.current_page)
+            self.refresh()
+            self.update_idletasks()
+        finally:
+            self._freeze(False)
 
     def rebuild_ui(self):
         """Volta a desenhar a janela com as novas cores (mantém o estado e o registo)."""
@@ -1072,7 +1161,12 @@ class App(ctk.CTk):
             nxt = THEMES.get(value, "dark")
         self.cfg["theme"] = nxt
         self.theme_var.set({v: k for k, v in THEMES.items()}[nxt])
-        ctk.set_appearance_mode(nxt)
+        self._freeze(True)
+        try:
+            ctk.set_appearance_mode(nxt)
+            self.update_idletasks()
+        finally:
+            self._freeze(False)
         if theme.FONT["icons"]:
             self.theme_btn.configure(text="\uE708" if nxt == "dark" else ("\uE706" if nxt == "light" else "\uE7F4"))
         else:

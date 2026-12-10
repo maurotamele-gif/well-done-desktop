@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo   WhatsStatusBot v1.15.0 - Compilar o .exe
+echo   WhatsStatusBot v1.15.1 - Compilar o .exe
 echo ============================================
 echo.
 
