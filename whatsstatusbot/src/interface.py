@@ -27,7 +27,7 @@ from src.utils import move_to_published, resolve_path
 from src.whatsapp import WhatsApp
 
 APP_NAME = "WhatsStatusBot"
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.15.0"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 THEMES = {"Escuro": "dark", "Claro": "light", "Auto": "system"}
 WEEKDAY_NAMES = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
@@ -190,12 +190,12 @@ class NavItem(ctk.CTkFrame):
     def __init__(self, master, text, icon, command):
         super().__init__(master, fg_color="transparent", corner_radius=10, height=38)
         self.command, self.active = command, False
-        self.bar = ctk.CTkFrame(self, width=3, height=20, corner_radius=2, fg_color=C["ink"])
+        self.bar = ctk.CTkFrame(self, width=3, height=20, corner_radius=2, fg_color=C["side_bar"])
         self.icon = None
         if theme.FONT["icons"]:
-            self.icon = ctk.CTkLabel(self, text=ICONS[icon], font=icon_font(15), text_color=C["muted"], width=22)
+            self.icon = ctk.CTkLabel(self, text=ICONS[icon], font=icon_font(15), text_color=C["side_muted"], width=22)
             self.icon.pack(side="left", padx=(12, 8), pady=8)
-        self.text = ctk.CTkLabel(self, text=text, font=font(13.5, semi=False), text_color=C["muted"], anchor="w")
+        self.text = ctk.CTkLabel(self, text=text, font=font(13.5, semi=False), text_color=C["side_muted"], anchor="w")
         self.text.pack(side="left", fill="x", expand=True, padx=(0 if self.icon else 12, 8), pady=8)
         for w in (self, self.text) + ((self.icon,) if self.icon else ()):
             w.bind("<Button-1>", lambda _e: self.command())
@@ -204,8 +204,8 @@ class NavItem(ctk.CTkFrame):
 
     def _hover(self, on):
         if not self.active:
-            self.configure(fg_color=C["surface3"] if on else "transparent")
-            colour = C["text"] if on else C["muted"]
+            self.configure(fg_color=C["side_hover"] if on else "transparent")
+            colour = C["side_text"] if on else C["side_muted"]
             self.text.configure(text_color=colour)
             if self.icon: self.icon.configure(text_color=colour)
 
@@ -220,8 +220,8 @@ class NavItem(ctk.CTkFrame):
 
     def set_active(self, active):
         self.active = active
-        self.configure(fg_color=C["ink_soft"] if active else "transparent")
-        colour = C["ink_strong"] if active else C["muted"]
+        self.configure(fg_color=C["side_active_bg"] if active else "transparent")
+        colour = C["side_active_text"] if active else C["side_muted"]
         self.text.configure(text_color=colour, font=font(13.5, semi=active))
         if self.icon: self.icon.configure(text_color=colour)
         if active: self.bar.place(x=0, rely=0.5, anchor="w")
@@ -233,6 +233,7 @@ class App(ctk.CTk):
     def __init__(self, startup_note=None):
         self.cfg = load_config()  # NOTA: não usar "self.config" (é um método do Tkinter)
         ctk.set_appearance_mode(self.cfg.get("theme", "dark"))
+        theme.apply_palette(self.cfg.get("accent", "red"), self.cfg.get("sidebar", "auto"))
         theme.load_private_fonts()
         super().__init__(fg_color=C["bg"])
         theme.resolve_fonts(self)
@@ -332,11 +333,11 @@ class App(ctk.CTk):
         self.grid_rowconfigure(0, weight=1)
 
         # ---- Menu lateral ----
-        side = ctk.CTkFrame(self, fg_color=C["surface"], corner_radius=0, width=244)
+        side = ctk.CTkFrame(self, fg_color=C["side_bg"], corner_radius=0, width=244)
         side.grid(row=0, column=0, sticky="ns")
         side.grid_propagate(False)
         side.pack_propagate(False)
-        ctk.CTkFrame(self, fg_color=C["line"], corner_radius=0, width=1).grid(row=0, column=1, sticky="ns")
+        ctk.CTkFrame(self, fg_color=C["side_line"], corner_radius=0, width=1).grid(row=0, column=1, sticky="ns")
 
         brand = ctk.CTkFrame(side, fg_color="transparent")
         brand.pack(fill="x", padx=16, pady=(16, 10))
@@ -350,8 +351,8 @@ class App(ctk.CTk):
             ctk.CTkLabel(tile, text="WD", text_color="#d9261f", font=font(14, "bold")).place(relx=0.5, rely=0.5, anchor="center")
         names = ctk.CTkFrame(brand, fg_color="transparent")
         names.pack(side="left", padx=11)
-        label(names, "Well Done", 17, weight="bold").pack(anchor="w")
-        label(names, "Status do WhatsApp", 11.5, "muted").pack(anchor="w")
+        label(names, "Well Done", 17, "side_text", weight="bold").pack(anchor="w")
+        label(names, "Status do WhatsApp", 11.5, "side_muted").pack(anchor="w")
 
         self.nav = {}
         groups = [("Principal", [("painel", "Painel", "home"), ("conteudos", "Conteúdos", "photo"),
@@ -359,7 +360,7 @@ class App(ctk.CTk):
                   ("Sistema", [("avisos", "Avisos", "send"), ("energia", "Energia", "power"),
                                ("actualizacoes", "Actualizações", "download")])]
         for title, items in groups:
-            label(side, title.upper(), 10.5, "faint", semi=True).pack(anchor="w", padx=26, pady=(14, 4))
+            label(side, title.upper(), 10.5, "side_faint", semi=True).pack(anchor="w", padx=26, pady=(14, 4))
             for key, text, icon in items:
                 item = NavItem(side, text, icon, lambda k=key: self.show_page(k))
                 item.pack(fill="x", padx=14, pady=1)
@@ -372,12 +373,12 @@ class App(ctk.CTk):
         self.pulse_next = self._pulse(foot, "Próximo: —")
         self.pulse_power = self._pulse(foot, "Energia: —")
         self.theme_var = ctk.StringVar(value={v: k for k, v in THEMES.items()}.get(self.cfg.get("theme", "dark"), "Escuro"))
-        segmented(foot, list(THEMES), self.theme_var, command=self.change_theme).pack(fill="x", pady=(12, 0))
-        label(foot, f"v{APP_VERSION} · Fechar [X] = bandeja", 10.5, "faint").pack(anchor="w", pady=(8, 0))
+        label(foot, f"v{APP_VERSION} · Fechar [X] = bandeja", 10.5, "side_faint").pack(anchor="w", pady=(10, 0))
 
         # ---- Área principal (uma página por módulo) ----
         main = ctk.CTkFrame(self, fg_color=C["bg"], corner_radius=0)
         main.grid(row=0, column=2, sticky="nsew")
+        self._build_topbar(main)
         self.pages = {}
         for key in ("painel", "conteudos", "agenda", "historico", "avisos", "energia", "actualizacoes"):
             page = ctk.CTkScrollableFrame(main, fg_color=C["bg"], corner_radius=0,
@@ -394,18 +395,101 @@ class App(ctk.CTk):
 
         self.protocol("WM_DELETE_WINDOW", self.close)
 
+    # ---- Barra do topo: ✦ Aparência e ☾ Tema (como na Gestão) ----
+    def _build_topbar(self, main):
+        bar = ctk.CTkFrame(main, fg_color=C["bg"], corner_radius=0, height=52)
+        bar.pack(fill="x", side="top")
+        bar.pack_propagate(False)
+        ctk.CTkFrame(main, fg_color=C["line"], corner_radius=0, height=1).pack(fill="x", side="top")
+        mode = self.cfg.get("theme", "dark")
+        if theme.FONT["icons"]:
+            theme_glyph, theme_font = ("\uE708" if mode == "dark" else ("\uE706" if mode == "light" else "\uE7F4")), icon_font(16)
+        else:
+            theme_glyph, theme_font = ("☾" if mode == "dark" else ("☀" if mode == "light" else "◐")), font(17)
+        common = dict(width=38, height=38, corner_radius=10, fg_color="transparent", hover_color=C["surface3"], text_color=C["muted"])
+        self.theme_btn = ctk.CTkButton(bar, text=theme_glyph, font=theme_font, command=self.change_theme, **common)
+        self.theme_btn.pack(side="right", padx=(4, 22), pady=7)
+        self.look_btn = ctk.CTkButton(bar, text="✦", font=font(17), command=self.toggle_appearance, **common)
+        self.look_btn.pack(side="right", padx=4, pady=7)
+        self.look_pop = None
+
+    def toggle_appearance(self):
+        if self.look_pop is not None:
+            self.look_pop.destroy(); self.look_pop = None; return
+        pop = ctk.CTkFrame(self, fg_color=C["field"], corner_radius=12, border_width=1, border_color=C["line_strong"])
+        label(pop, "Cor de destaque", 12, "muted", semi=True).pack(anchor="w", padx=14, pady=(12, 6))
+        row = ctk.CTkFrame(pop, fg_color="transparent"); row.pack(anchor="w", padx=12)
+        current = self.cfg.get("accent", "red")
+        for key, acc in theme.ACCENTS.items():
+            ctk.CTkButton(row, text="✓" if key == current else "", width=26, height=26, corner_radius=13,
+                          fg_color=acc["dot"], hover_color=acc["dot"], text_color="#ffffff", font=font(12, "bold"),
+                          border_width=2 if key == current else 0, border_color=C["text"],
+                          command=lambda k=key: self.set_appearance(accent=k)).pack(side="left", padx=3)
+        label(pop, "Menu lateral", 12, "muted", semi=True).pack(anchor="w", padx=14, pady=(12, 6))
+        row = ctk.CTkFrame(pop, fg_color="transparent"); row.pack(anchor="w", padx=12, pady=(0, 12))
+        current = self.cfg.get("sidebar", "auto")
+        for key, sd in theme.SIDES.items():
+            dot = sd["dot"] or "#808080"
+            mark = "✓" if key == current else ("A" if key == "auto" else "")
+            ctk.CTkButton(row, text=mark, width=26, height=26, corner_radius=13, fg_color=dot, hover_color=dot,
+                          text_color="#ffffff" if key in ("red", "black", "auto") else "#1b1915", font=font(11, "bold"),
+                          border_width=2 if key == current else 1, border_color=C["text"] if key == current else C["line_strong"],
+                          command=lambda k=key: self.set_appearance(sidebar=k)).pack(side="left", padx=3)
+        pop.place(relx=1.0, x=-24, y=50, anchor="ne")
+        pop.lift()
+        self.look_pop = pop
+
+    def set_appearance(self, accent=None, sidebar=None):
+        if accent: self.cfg["accent"] = accent
+        if sidebar: self.cfg["sidebar"] = sidebar
+        if self.look_pop is not None:
+            self.look_pop.destroy(); self.look_pop = None
+        self.rebuild_ui()
+        what = (f"Cor de destaque: {theme.ACCENTS[accent]['name'].lower()}" if accent else
+                f"Menu lateral: {theme.SIDES[sidebar]['name'].lower()}")
+        self.toast(what + ".")
+
+    def rebuild_ui(self):
+        """Volta a desenhar a janela com as novas cores (mantém o estado e o registo)."""
+        if not self.save_config_quiet():
+            return
+        page = self.current_page
+        try: log_text = self.log.get("1.0", "end").rstrip("\n")
+        except Exception: log_text = ""
+        for child in self.winfo_children():
+            try: child.destroy()
+            except Exception: pass
+        theme.apply_palette(self.cfg.get("accent", "red"), self.cfg.get("sidebar", "auto"))
+        self.configure(fg_color=C["bg"])
+        self.build_ui()
+        self.toaster = Toast(self)
+        self.load_ui()
+        if log_text:
+            self.log.insert("1.0", log_text + "\n"); self.log.see("end")
+        for i, lbl in enumerate(self.recent_labels):
+            lbl.configure(text=self.recent[i] if i < len(self.recent) else "")
+        if self.standby_type != "unknown": self.on_standby(self.standby_type)
+        if self.central_state[0] is not None: self.on_central_state(*self.central_state)
+        if self.wa_open is not None: self.on_whatsapp_state(self.wa_open)
+        self.show_page(page)
+        self.refresh()
+
     def _pulse(self, parent, text):
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", pady=2)
         dot = ctk.CTkLabel(row, text="●", font=font(11), text_color=C["faint"], width=14)
         dot.pack(side="left")
-        txt = label(row, text, 12, "muted", anchor="w")
+        txt = label(row, text, 12, "side_muted", anchor="w")
         txt.pack(side="left", padx=(4, 0))
         return dot, txt
 
     def _set_pulse(self, pulse, text, tone):
         dot, txt = pulse
-        dot.configure(text_color=C[TONES[tone][0]] if tone != "muted" else C["faint"])
+        if self.cfg.get("sidebar") == "red":  # sobre vermelho: tons claros para se verem
+            light = {"ok": "#9ff0c2", "bad": "#ffffff", "warn": "#ffe08a", "info": "#cfe0ff"}
+            dot.configure(text_color=light.get(tone, C["side_faint"]))
+        else:
+            dot.configure(text_color=C[TONES[tone][0]] if tone != "muted" else C["side_faint"])
         txt.configure(text=text)
 
     def _page_header(self, page, title, subtitle, actions=()):
@@ -968,6 +1052,8 @@ class App(ctk.CTk):
             self.standby_text.configure(text="Não foi possível ler o tipo de suspensão. Em caso de dúvida, use «Sempre ligado».")
 
     def show_page(self, key):
+        if getattr(self, "look_pop", None) is not None:
+            self.look_pop.destroy(); self.look_pop = None
         for name, page in self.pages.items():
             page.pack_forget()
         self.pages[key].pack(fill="both", expand=True)
@@ -978,10 +1064,22 @@ class App(ctk.CTk):
             try: self.render_history()
             except Exception as exc: self.log_message(f"Erro ao mostrar o histórico: {exc}")
 
-    def change_theme(self, value):
-        ctk.set_appearance_mode(THEMES.get(value, "dark"))
+    def change_theme(self, value=None):
+        """Como na Gestão: automático → escuro → claro → automático."""
+        if value is None:
+            nxt = {"system": "dark", "dark": "light", "light": "system"}.get(self.cfg.get("theme", "dark"), "dark")
+        else:
+            nxt = THEMES.get(value, "dark")
+        self.cfg["theme"] = nxt
+        self.theme_var.set({v: k for k, v in THEMES.items()}[nxt])
+        ctk.set_appearance_mode(nxt)
+        if theme.FONT["icons"]:
+            self.theme_btn.configure(text="\uE708" if nxt == "dark" else ("\uE706" if nxt == "light" else "\uE7F4"))
+        else:
+            self.theme_btn.configure(text="☾" if nxt == "dark" else ("☀" if nxt == "light" else "◐"))
         self.after(400, self._apply_taskbar_icon)  # o CustomTkinter recria a barra de título
         self.save_ui(quiet=True)
+        self.toast("Tema: " + {"system": "automático", "dark": "escuro", "light": "claro"}[nxt], "info", 2000)
 
     def open_path(self, value):
         try:
@@ -1269,6 +1367,8 @@ class App(ctk.CTk):
             "wake_enabled": energy_mode == "sleep_wake",
             "resleep_after_publish": bool(self.resleep_var.get()),
             "theme": THEMES.get(self.theme_var.get(), "dark"),
+            "accent": self.cfg.get("accent", "red"),
+            "sidebar": self.cfg.get("sidebar", "auto"),
         })
         return data
 

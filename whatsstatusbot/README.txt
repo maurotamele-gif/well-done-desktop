@@ -1,4 +1,11 @@
-WhatsStatusBot v1.14.0 — Well Done | Status do WhatsApp
+WhatsStatusBot v1.15.0 — Well Done | Status do WhatsApp
+
+NOVO NA v1.15.0
+- Barra no topo com os mesmos botões da Gestão:
+  ✦ Aparência — cor de destaque (vermelho, dourado, azul, violeta, verde) e cor do menu lateral
+    (automático, vermelho, branco, preto). Aplica-se logo, sem reiniciar.
+  ☾ Tema — automático → escuro → claro.
+
 
 NOVO NA v1.14.0
 - FOTOS QUE SAEM JUNTAS: dentro da pasta dos aleatórios, ponha as fotos de um par (ou mais) numa

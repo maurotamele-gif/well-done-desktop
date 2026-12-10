@@ -45,6 +45,9 @@ DEFAULT_CONFIG = {
     "energy_mode": "always_on",
     # Aspecto: "dark", "light" ou "system"
     "theme": "dark",
+    # Aparência (botão ✦): cor de destaque e cor do menu lateral, como na Gestão
+    "accent": "red",
+    "sidebar": "auto",
     "wake_enabled": True,
     "wake_lead_minutes": 3,
     # Voltar a suspender depois de publicar, se foi o programa que acordou o PC
